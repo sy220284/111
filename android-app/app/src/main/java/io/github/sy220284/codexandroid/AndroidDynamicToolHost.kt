@@ -72,6 +72,8 @@ internal class AndroidDynamicToolHost(
 internal class AndroidDynamicToolExecutor(
     private val request: suspend (String, JSONObject, Long, Long?) -> JSONObject
 ) {
+    private companion object { const val MAX_DELEGATED_INPUT_BYTES = 1_256 }
+
     private data class Target(val threadId: String, val afterCursor: String?)
     private data class InheritedSettings(val threadStart: JSONObject, val sandboxPolicy: JSONObject?)
 
@@ -215,7 +217,7 @@ internal class AndroidDynamicToolExecutor(
     private suspend fun createThread(epoch: Long, parentThreadId: String, args: JSONObject): JSONObject {
         validateKeys(args, setOf("prompt", "title", "model"), setOf("prompt"))
         val prompt = boundedPrompt(requiredString(args, "prompt"))
-        val requestedTitle = optionalString(args, "title")
+        val requestedTitle = optionalString(args, "title")?.trim()?.takeIf { it.isNotEmpty() }
         require(requestedTitle == null || requestedTitle.length <= 200) { "会话标题最多 200 个字符" }
         val modelOverride = optionalString(args, "model")
         require(modelOverride == null || modelOverride.length <= 200) { "模型 ID 最多 200 个字符" }
@@ -239,10 +241,14 @@ internal class AndroidDynamicToolExecutor(
         }
         val turn = toolOutputTurn(childId, "create_thread", delegatedPrompt(parentThreadId, prompt))
         settings.sandboxPolicy?.let { turn.put("sandboxPolicy", it) }
-        val turnResponse = rpc(epoch, "turn/start", turn, 120_000L)
-        val result = JSONObject().put("threadId", childId).put("started", true)
-        turnResponse.optJSONObject("turn")?.optString("id")?.takeIf { it.isNotBlank() }
-            ?.let { result.put("turnId", it) }
+        val turnResponse = try {
+            rpc(epoch, "turn/start", turn, 120_000L)
+        } catch (failure: Exception) {
+            throw IllegalStateException("会话 $childId 已创建，但任务启动未得到确认；请先检查该会话再重试：${truncate(failure.message ?: "未知错误", 180)}", failure)
+        }
+        val turnId = turnResponse.optJSONObject("turn")?.let { requiredString(it, "id") }
+            ?: throw IllegalStateException("会话 $childId 已创建，但核心未返回任务编号")
+        val result = JSONObject().put("threadId", childId).put("started", true).put("turnId", turnId)
         titleWarning?.let { result.put("warning", it) }
         return result
     }
@@ -261,10 +267,14 @@ internal class AndroidDynamicToolExecutor(
             .put("excludeTurns", target.optString("historyMode") == "paginated"), 120_000L)
         val turn = toolOutputTurn(targetId, "send_message_to_thread", delegatedPrompt(callingThread, prompt))
         modelOverride?.let { turn.put("model", it) }
-        val response = rpc(epoch, "turn/start", turn, 120_000L)
-        val result = JSONObject().put("threadId", targetId).put("accepted", true)
-        response.optJSONObject("turn")?.optString("id")?.takeIf { it.isNotBlank() }
-            ?.let { result.put("turnId", it) }
+        val response = try {
+            rpc(epoch, "turn/start", turn, 120_000L)
+        } catch (failure: Exception) {
+            throw IllegalStateException("目标会话 $targetId 的提交未得到确认；请先检查最新回合再重试：${truncate(failure.message ?: "未知错误", 180)}", failure)
+        }
+        val turnId = response.optJSONObject("turn")?.let { requiredString(it, "id") }
+            ?: throw IllegalStateException("目标会话 $targetId 的任务提交未返回回合编号")
+        val result = JSONObject().put("threadId", targetId).put("accepted", true).put("turnId", turnId)
         return result
     }
 
@@ -424,9 +434,11 @@ internal class AndroidDynamicToolExecutor(
                 .put("namespace", AndroidDynamicToolContract.NAMESPACE).put("output", output))
 
     private fun delegatedPrompt(sourceThreadId: String, prompt: String): String {
-        val escaped = prompt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        val result = "<codex_delegation>\n  <source_thread_id>$sourceThreadId</source_thread_id>\n  <input>$escaped</input>\n</codex_delegation>"
-        require(result.toByteArray(Charsets.UTF_8).size <= 1_256) { "委派任务超过上下文预算" }
+        fun escape(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        val result = "<codex_delegation>\n  <source_thread_id>${escape(sourceThreadId)}</source_thread_id>\n  <input>${escape(prompt)}</input>\n</codex_delegation>"
+        require(result.toByteArray(Charsets.UTF_8).size <= MAX_DELEGATED_INPUT_BYTES) {
+            "委派任务超过上下文预算"
+        }
         return result
     }
 
