@@ -65,5 +65,35 @@ class TermuxPackageLockTests(unittest.TestCase):
                 self.assertIsNone(report["b"]["signedIndex"])
                 self.assertEqual(report["b"]["locked"]["version"], "1")
 
+    def test_signed_multiversion_selection_is_order_independent_and_exact(self):
+        from unittest.mock import patch
+        path = p.with_name("termux_package_lock.py")
+        spec = importlib.util.spec_from_file_location("termux_package_lock", path)
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        pin = {"version": "1", "file": "pool/libsqlite_1.deb", "sha256": "a"*64}
+        locked = {"selection": {"x86_64": {"node": ["libsqlite"]}},
+                  "packages": {"x86_64": {"libsqlite": pin}}}
+        def block(version, file, digest, depends="zlib"):
+            return f"Package: libsqlite\nVersion: {version}\nFilename: {file}\nSHA256: {digest}\nDepends: {depends}"
+        exact = block("1", pin["file"], pin["sha256"])
+        other = block("2", "pool/libsqlite_2.deb", "b"*64)
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            lock = root / "lock.json"
+            lock.write_text(json.dumps(locked))
+            index, output = root / "Packages", root / "selected"
+            with patch.object(verifier, "LOCK", lock):
+                for rows in ([other, exact], [exact, other], [other, exact, exact]):
+                    index.write_text("\n\n".join(rows))
+                    verifier.select_index("node", "x86_64", index, output)
+                    self.assertEqual(output.read_text(), exact + "\n\n")
+                    verifier.verify("node", "x86_64", output, ["libsqlite"])
+                for rows in ([other], [exact, block("1", pin["file"], "b"*64)],
+                             [exact, block("1", pin["file"], pin["sha256"], "unknown")]):
+                    index.write_text("\n\n".join(rows))
+                    with self.assertRaises(ValueError):
+                        verifier.select_index("node", "x86_64", index, output)
+
 if __name__ == "__main__":
     unittest.main()

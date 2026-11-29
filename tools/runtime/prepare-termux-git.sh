@@ -296,6 +296,9 @@ prepare_arch() {
   fi
   mkdir -p "$index_dir"
   fetch_verified_repo_index "$packages_file" "$inrelease_file" "$apt_arch"
+  local selected_index="$index_dir/Packages.selected-git"
+  python3 "$ROOT_DIR/tools/runtime/termux_package_lock.py" select git "$apt_arch" "$packages_file" "$selected_index"
+  packages_file="$selected_index"
 
   local actual_git_version
   actual_git_version="$(package_field "$packages_file" "$GIT_PACKAGE" Version)"
@@ -308,9 +311,7 @@ prepare_arch() {
     resolve_runtime_packages "$packages_file" "$GIT_PACKAGE" "ca-certificates" "curl" "jq" "ripgrep"
   )
 
-  if [ "${DSH_RUNTIME_OFFLINE:-false}" != true ]; then
-    python3 "$ROOT_DIR/tools/runtime/termux_package_lock.py" git "$apt_arch" "$packages_file" "${runtime_packages[@]}"
-  fi
+  python3 "$ROOT_DIR/tools/runtime/termux_package_lock.py" git "$apt_arch" "$packages_file" "${runtime_packages[@]}"
 
   local jni_dir="$OUT_ROOT/jniLibs/$android_abi"
   local asset_root="$OUT_ROOT/assets/runtime/git/$android_abi"
