@@ -393,7 +393,7 @@ internal class AndroidDynamicToolExecutor(
 
     private fun delegatedPrompt(sourceThreadId: String, prompt: String): String {
         val escaped = prompt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        val result = "<codex_delegation>\\n  <source_thread_id>$sourceThreadId</source_thread_id>\\n  <input>$escaped</input>\\n</codex_delegation>"
+        val result = "<codex_delegation>\n  <source_thread_id>$sourceThreadId</source_thread_id>\n  <input>$escaped</input>\n</codex_delegation>"
         require(result.toByteArray(Charsets.UTF_8).size <= 1_256) { "委派任务超过上下文预算" }
         return result
     }
