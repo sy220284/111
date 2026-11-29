@@ -46,9 +46,11 @@ internal object ComposerModelPolicy {
             }
         }.distinctBy { it.key }
         val duplicates = rows.groupingBy { it.name }.eachCount()
+        // Count name/provider collisions once, even if every model has the same label.
+        val providerDuplicates = rows.groupingBy { it.name to it.provider }.eachCount()
         return rows.map { row ->
             if ((duplicates[row.name] ?: 0) > 1) {
-                val sameProvider = rows.count { it.name == row.name && it.provider == row.provider } > 1
+                val sameProvider = (providerDuplicates[row.name to row.provider] ?: 0) > 1
                 row.copy(name = row.name + " · " + row.provider + if (sameProvider) " · " + row.id else "")
             } else row
         }

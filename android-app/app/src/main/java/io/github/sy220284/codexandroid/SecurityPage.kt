@@ -33,9 +33,9 @@ internal fun ComposerPermissionControl(vm: CodexViewModel, enabled: Boolean,
     LaunchedEffect(status, workspace) {
         if (status == EngineStatus.Connected) vm.refreshComposerPermissions()
     }
-    Box(Modifier.fillMaxWidth()) {
+    Box {
         CodexTextAction(onClick = onOpen,
-            modifier = Modifier.fillMaxWidth().testTag("composer-permission-control"),
+            modifier = Modifier.testTag("composer-permission-control"),
             contentPadding = PaddingValues(horizontal = 2.dp)) {
             CodexIcon(CodexGlyph.Security, null, Modifier.size(16.dp),
                 tint = if (selected == ":danger-full-access") Ink.red else Ink.muted)

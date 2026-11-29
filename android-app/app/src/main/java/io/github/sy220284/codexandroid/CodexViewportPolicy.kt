@@ -24,11 +24,9 @@ internal object CodexViewportPolicy {
         return width >= count * itemWidth + (count - 1) * gap
     }
 
-    /** Reserve the full touch targets first, then protect model/provider/effort readability. */
-    fun composerModelOwnRow(width: Float, fontScale: Float, iconActions: Int): Boolean {
-        require(width >= 0 && fontScale > 0 && iconActions in 2..4)
-        return width - 48f * iconActions < 132f * maxOf(1f, fontScale)
-    }
+    /** Empty and unfocused is one line; editing or a retained draft is two lines. */
+    fun composerInputLines(focused: Boolean, hasDraft: Boolean): Int =
+        if (focused || hasDraft) 2 else 1
 
     fun pageSpacing(width: Float, height: Float, compact: Boolean): CodexPageSpacing {
         require(width > 0 && height > 0)

@@ -108,24 +108,30 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     val defaultProvider by vm.data.collectProjection { ComposerProviderScope.provider(it["providers"]?.optString("defaultProviderId")) }
     val providerKey = ComposerProviderScope.catalogKey(if (thread != null) threadProvider
         else ComposerProviderScope.provider(snapshot.options.modelProvider), defaultProvider)
-    val scopedCatalog by vm.data.collectEntries(providerKey, "composerThread:$thread", "providers")
+    val scopedCatalog by vm.data.collectEntries(providerKey, "composerThread:$thread", "providers",
+        "composerPermissionWorkspace", "composerPermissionConfig")
     val providerId = if (thread != null) ComposerProviderScope.provider(threadProvider)
         else ComposerProviderScope.provider(snapshot.options.modelProvider)
             ?: ComposerProviderScope.provider(scopedCatalog["providers"]?.optString("defaultProviderId"))
-    val providerLabel = records(scopedCatalog["providers"]).firstOrNull { it.optString("id") == providerId }
-        ?.optString("name")?.takeIf { it.isNotBlank() }?.let { PresentationPolicy.providerName(it) }.orEmpty()
     val availableModels = remember(scopedCatalog[providerKey]) { records(scopedCatalog[providerKey]) }
     val configured = scopedCatalog["composerThread:$thread"]?.optJSONObject("thread")
     val inheritedModel = configured?.value("model")?.takeIf { it.isNotBlank() && it != "null" }
     val shownModel = selectedModel.ifBlank { inheritedModel.orEmpty() }
+    val workspaceConfig = scopedCatalog["composerPermissionConfig"]?.optJSONObject("config")
+        ?.takeIf { remote == null && scopedCatalog["composerPermissionWorkspace"]?.optString("cwd") == selectedWorkspace &&
+            (ComposerProviderScope.provider(it.optString("model_provider")) ?: defaultProvider) == providerId }
+    // A presentation-only label; the submission policy still owns actual model selection.
+    val displayModel = shownModel.ifBlank {
+        if (thread == null) ComposerProviderScope.provider(workspaceConfig?.optString("model"))
+            ?: availableModels.firstOrNull { !it.optBoolean("hidden") && it.optBoolean("isDefault") }
+                ?.let { it.optString("id").ifBlank { it.optString("model") } }.orEmpty()
+        else ""
+    }
     val mediaRequirements by loadCodexUiState<Result<Set<String>>?>(null, attachedImages) {
         codexLoadResult { LocalMediaAttachmentPolicy.modalities(attachedImages) }
     }
     val mediaRoute = MediaRoutePolicy.decide(availableModels, shownModel,
         mediaRequirements?.getOrNull().orEmpty())
-    val shownEffort = snapshot.options.effort.ifBlank {
-        if (selectedModel.isBlank()) configured?.value("reasoningEffort")?.takeIf { it.isNotBlank() && it != "null" }.orEmpty() else ""
-    }
     val accountRevision by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
     val coreSession by vm.bridge.connectedSession.collectAsStateWithLifecycle()
     LaunchedEffect(thread, busy, status, switching, accountRevision, coreSession) {
@@ -429,13 +435,9 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
                 imageImporting = attachmentBusy || documentBusy,
                 onAddContent = { composerMenu = "add" },
                 compactControls = compactWorkArea,
-                modelLabel = (if (busy) "下轮 · " else "") +
-                    (ComposerModelPolicy.model(availableModels, shownModel)
-                        ?.optString("displayName")?.takeIf { it.isNotBlank() }
-                        ?: shownModel.ifBlank { if (thread == null) "默认模型" else "沿用会话模型" }),
+                modelLabel = ComposerModelPolicy.model(availableModels, displayModel)
+                    ?.optString("displayName")?.takeIf { it.isNotBlank() } ?: displayModel,
                 modeLabel = selectedMode,
-                effortLabel = PresentationPolicy.reasoningLabel(shownEffort),
-                providerLabel = providerLabel,
                 optionsEnabled = optionsEnabled,
                 modelOptionsEnabled = modelOptionsEnabled,
                 onModel = { composerMenu = "models" },

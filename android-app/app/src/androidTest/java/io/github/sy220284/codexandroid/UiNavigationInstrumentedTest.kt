@@ -575,7 +575,11 @@ class UiNavigationInstrumentedTest {
 
     @Test fun chatKeyboardKeepsComposerActionsAccessible() {
         rule.onNodeWithTag("conversation-composer").assertIsDisplayed()
+        val idleHeight = rule.onNodeWithTag("composer-input").fetchSemanticsNode().boundsInRoot.height
         rule.onNodeWithTag("composer-input").performClick()
+        rule.waitForIdle()
+        val editingHeight = rule.onNodeWithTag("composer-input").fetchSemanticsNode().boundsInRoot.height
+        assertTrue("聚焦后输入框应从一行展开为两行", editingHeight > idleHeight)
         val multiline = (1..6).joinToString("\n") { "验证键盘展开后的操作入口 $it" }
         rule.onNodeWithTag("composer-input").performTextInput(multiline)
         rule.onNodeWithTag("composer-input").assertTextContains(multiline)
@@ -607,7 +611,13 @@ class UiNavigationInstrumentedTest {
         // 模式由真实内核恢复，可能是「执行」或「先计划」；校验实际可交互的按钮。
         rule.onNodeWithTag("conversation-mode-control").assertIsDisplayed()
         rule.onNode(hasTestTag("conversation-mode-control") and hasAnyAncestor(hasTestTag("composer-context-footer"))).assertExists()
-        rule.onNode(hasTestTag("conversation-model-control") and hasAnyAncestor(hasTestTag("composer-primary-actions"))).assertExists()
+        rule.onNode(hasTestTag("conversation-model-control") and hasAnyAncestor(hasTestTag("composer-context-footer"))).assertExists()
+        rule.onNode(hasTestTag("conversation-model-control") and hasAnyAncestor(hasTestTag("conversation-composer"))).assertDoesNotExist()
+        val controls = listOf("composer-permission-control", "conversation-model-control",
+            "conversation-mode-control", "composer-task-options").map {
+            rule.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot
+        }
+        assertTrue("底部控件必须从左至右依次排列", controls.zipWithNext().all { (left, right) -> left.right <= right.left + 1f })
         rule.onNode(hasTestTag("composer-task-options") and hasAnyAncestor(hasTestTag("conversation-composer"))).assertDoesNotExist()
         rule.onNodeWithContentDescription("查看内核运行诊断").assertDoesNotExist()
         rule.onNodeWithContentDescription("添加内容").assertIsDisplayed()
