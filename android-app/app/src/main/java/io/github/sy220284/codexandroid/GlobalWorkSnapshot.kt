@@ -31,18 +31,19 @@ internal data class GlobalWorkSnapshot(
     val pendingRestore: Boolean = false,
     val screenShareActive: Boolean = false,
     val mediaAnalysisActive: Boolean = false,
-    val liveScreenAnalysisActive: Boolean = false
+    val liveScreenAnalysisActive: Boolean = false,
+    val pendingHostOperations: Int = 0
 ) {
     val hasActiveWork: Boolean
         get() = visibleTurnRunning || executingThreads > 0 ||
-            creatingThread || terminalRunning || pendingApprovals > 0 ||
+            creatingThread || terminalRunning || pendingApprovals > 0 || pendingHostOperations > 0 ||
             inFlightRequests > 0 || localMutations > 0 || loginBusy || planApprovalBusy ||
             switchingThread || terminalStarting || securitySaveBusy || coreStarting || restarting || realtimeVoiceActive || screenShareActive || mediaAnalysisActive || liveScreenAnalysisActive
 
     /** Foreground protection tracks deliberate work, not passive catalog polling. */
     val requiresForegroundProtection: Boolean
         get() = visibleTurnRunning || executingThreads > 0 || creatingThread || terminalRunning ||
-            terminalStarting || pendingApprovals > 0 || realtimeVoiceActive || loginBusy ||
+            terminalStarting || pendingApprovals > 0 || pendingHostOperations > 0 || realtimeVoiceActive || loginBusy ||
             planApprovalBusy || securitySaveBusy || switchingThread || inFlightUserRequests > 0 || localMutations > 0 || dataTransferBusy || mediaAnalysisActive || liveScreenAnalysisActive
 
     val canDisruptCoreOrData: Boolean
@@ -54,6 +55,7 @@ internal data class GlobalWorkSnapshot(
     val blockReason: String
         get() = when {
             pendingRestore -> "备份已验证，完成或取消恢复后即可继续操作"
+            pendingHostOperations > 0 -> "核心正在等待安卓宿主工具执行，请完成后再备份、恢复或重启"
             dataTransferBusy -> "本机数据正在备份或恢复，请完成后再操作"
             localMutations > 0 -> "本机文件或草稿正在保存，请完成后再备份、恢复或重启"
             inFlightRequests > 0 || loginBusy || planApprovalBusy ||
@@ -73,7 +75,7 @@ internal fun CodexViewModel.globalWorkSnapshot(): GlobalWorkSnapshot = GlobalWor
     executingThreads = threadExecutions.value.size,
     creatingThread = firstThreadStarting.value,
     terminalRunning = terminalSession.value.running,
-    pendingApprovals = bridge.prompts.value.size,
+    pendingApprovals = bridge.prompts.value.count { it.method != "item/tool/call" },
     dataTransferBusy = AppDataTransfer.state.value.busy,
     inFlightRequests = loading.value.size + bridge.activeRpcRequests.value.size + if (bridge.writing.value) 1 else 0,
     loginBusy = loginBusy.value,
@@ -89,7 +91,8 @@ internal fun CodexViewModel.globalWorkSnapshot(): GlobalWorkSnapshot = GlobalWor
     pendingRestore = AppDataTransfer.state.value.pendingRestore,
     screenShareActive = screenShareSession.state.value.token != null,
     mediaAnalysisActive = composerContent.mediaAnalysis.state.value.busy,
-    liveScreenAnalysisActive = composerContent.liveScreenAnalysis.state.value.running
+    liveScreenAnalysisActive = composerContent.liveScreenAnalysis.state.value.running,
+    pendingHostOperations = bridge.prompts.value.count { it.method == "item/tool/call" }
 )
 
 
