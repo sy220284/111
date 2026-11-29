@@ -62,7 +62,7 @@ internal class AndroidDynamicToolHost(
                     AndroidDynamicToolContract.failure(failure.message ?: "Android 宿主工具执行失败")
                 }
                 owner.requireCurrent(vm)
-                vm.bridge.answer(prompt, response)
+                vm.bridge.answer(prompt, response, sendPermit = { owner.current(vm) })
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
