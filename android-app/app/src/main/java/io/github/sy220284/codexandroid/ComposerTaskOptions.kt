@@ -31,7 +31,44 @@ data class ComposerTaskOptions(
     }
 }
 
+internal data class ComposerCatalogModel(val provider: String, val id: String, val name: String) {
+    val key: String get() = "${provider.length}:$provider$id"
+}
+
 internal object ComposerModelPolicy {
+    /** Only live catalog records are selectable. Slugs are scoped to their provider. */
+    fun catalogRows(catalogs: Map<String, List<JSONObject>>): List<ComposerCatalogModel> {
+        val rows = catalogs.flatMap { (provider, models) ->
+            models.filterNot { it.optBoolean("hidden") }.mapNotNull { item ->
+                val id = item.optString("id").ifBlank { item.optString("model") }
+                if (provider.isBlank() || id.isBlank()) null else
+                    ComposerCatalogModel(provider, id, item.optString("displayName").ifBlank { id })
+            }
+        }.distinctBy { it.key }
+        val duplicates = rows.groupingBy { it.name }.eachCount()
+        return rows.map { row ->
+            if ((duplicates[row.name] ?: 0) > 1) {
+                val sameProvider = rows.count { it.name == row.name && it.provider == row.provider } > 1
+                row.copy(name = row.name + " · " + row.provider + if (sameProvider) " · " + row.id else "")
+            } else row
+        }
+    }
+
+    fun sliderLabel(effort: String): String = when (effort) {
+        "" -> "默认"
+        "minimal" -> "极低"
+        "low" -> "低"
+        "medium" -> "中"
+        "high" -> "高"
+        "xhigh" -> "极高"
+        else -> PresentationPolicy.reasoningLabel(effort)
+    }
+
+    fun sliderEfforts(catalog: List<JSONObject>, id: String): List<String> {
+        val order = listOf("none", "minimal", "low", "medium", "high", "xhigh")
+        return listOf("") + efforts(catalog, id).sortedBy { order.indexOf(it).takeIf { n -> n >= 0 } ?: Int.MAX_VALUE }
+    }
+
     fun model(catalog: List<JSONObject>, id: String): JSONObject? =
         catalog.firstOrNull { !it.optBoolean("hidden") &&
             (it.optString("id") == id || it.optString("model") == id) }
@@ -103,25 +140,23 @@ internal fun CodexViewModel.changeComposerOptions(allowRunning: Boolean = false,
     }
     restoreComposerOptions(thread)
 }
-internal fun CodexViewModel.chooseComposerModel(id: String) =
-    changeComposerOptions(allowRunning = true) {
-        val provider = if (id.isBlank()) it.modelProvider else currentComposerProvider().orEmpty()
-        ComposerModelPolicy.choose(it, provider, id, records(data.value[composerCatalogKey()]))
+/** Select an exact provider/model pair in one draft write. Historical threads cannot change route here. */
+internal fun CodexViewModel.chooseComposerModel(provider: String, id: String, effort: String? = null) {
+    val thread = activeThread.value
+    if (thread != null && provider != currentComposerProvider()) return
+    val catalog = records(data.value[modelCatalogKey(provider)])
+    if (ComposerModelPolicy.model(catalog, id) == null ||
+        (effort != null && effort.isNotBlank() && effort !in ComposerModelPolicy.efforts(catalog, id))) {
+        actionFeedback.tryEmit(ActionFeedbackReceipt("模型目录已变化，请重新选择", isError = true))
+        return
     }
-internal fun CodexViewModel.chooseComposerProvider(id: String) {
-    if (activeThread.value != null) return
-    changeComposerOptions {
-        ComposerModelPolicy.choose(it, id, "", emptyList())
+    changeComposerOptions(allowRunning = true) {
+        val chosen = ComposerModelPolicy.choose(it, provider, id, catalog)
+        if (effort == null) chosen else ComposerModelPolicy.withEffort(chosen, effort)
     }
 }
 internal fun CodexViewModel.chooseComposerMode(id: String) =
     changeComposerOptions { it.copy(mode = id) }
-internal fun CodexViewModel.chooseComposerEffort(id: String) =
-    changeComposerOptions(allowRunning = true) {
-        ComposerModelPolicy.requireEffort(records(data.value[composerCatalogKey()]), it.model, id)
-        ComposerModelPolicy.withEffort(it, id)
-    }
-
 internal fun CodexViewModel.currentComposerProvider(): String? =
     if (activeThread.value != null) ComposerProviderScope.provider(activeModelProvider.value)
     else ComposerProviderScope.provider(composerDrafts.value[composerOwner(null)]?.options?.modelProvider)

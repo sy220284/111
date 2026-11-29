@@ -69,6 +69,40 @@ class CodexInteractionComponentsInstrumentedTest {
 
     @get:Rule val rule = createComposeRule()
 
+    @Test fun flatModelPickerScrollsIndependentlyAndCommitsActualEffort() {
+        val rows = (0 until 24).map { ComposerCatalogModel("provider-" + it % 2, "m$it", "Model $it") }
+        var selection by mutableStateOf(rows.first().key)
+        var effort by mutableStateOf("")
+        var commits = 0
+        rule.setContent {
+            CodexTheme {
+                Column(Modifier.width(320.dp)) {
+                    CodexTextAction(onClick = {}) { Text("切换模型") }
+                    ComposerFlatModelPicker(rows, selection, if (selection == rows.last().key)
+                        listOf("", "high") else listOf("", "low", "medium", "high"), effort,
+                        canSelect = { true }, effortEnabled = true, reading = false, problem = null,
+                        onReload = {}, onSelect = { selection = it.key; effort = "" },
+                        onEffort = { effort = it; commits++ })
+                }
+            }
+        }
+        val footer = rule.onNodeWithTag("composer-effort").assertIsDisplayed()
+        val initialBounds = footer.fetchSemanticsNode().boundsInRoot
+        val list = rule.onNodeWithTag("composer-model-list")
+        list.performScrollToIndex(rows.lastIndex)
+        footer.assertIsDisplayed()
+        assertEquals(initialBounds, footer.fetchSemanticsNode().boundsInRoot)
+        rule.onNodeWithTag("composer-model-" + rows.last().key).assertIsDisplayed().performClick()
+        rule.onNodeWithTag("composer-model-" + rows.last().key).assertIsSelected()
+        rule.onNodeWithTag("composer-effort-slider")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(1f) }
+        rule.runOnIdle { assertEquals("high", effort); assertEquals(1, commits) }
+        rule.onNodeWithTag("composer-effort-value").assertTextEquals("高")
+        rule.onNodeWithText("服务商", substring = false).assertDoesNotExist()
+        rule.onNodeWithText("使用默认模型", substring = false).assertDoesNotExist()
+    }
+
+
     @Test fun expandedWindowLimitsContentWidthWithoutNarrowingPhoneLayout() {
         var phoneWidth = 0
         var wideWidth = 0

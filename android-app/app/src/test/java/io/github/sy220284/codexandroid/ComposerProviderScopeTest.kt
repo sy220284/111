@@ -202,4 +202,38 @@ class ComposerProviderScopeTest {
             assertEquals(3, TurnRequestContract.input("", listOf(silent)).length())
         } finally { dir.deleteRecursively() }
     }
+
+    @Test fun flatModelCatalogKeepsExactProviderIdentityAndOnlyRealVisibleModels() {
+        fun model(id: String, name: String = id) = JSONObject().put("id", id).put("displayName", name)
+        val rows = ComposerModelPolicy.catalogRows(linkedMapOf(
+            "openai" to listOf(model("same", "Same"), model("same", "Same"),
+                model("hidden").put("hidden", true), model(""), model("unique", "Unique")),
+            "custom" to listOf(model("same", "Same"), JSONObject().put("model", "alias")),
+            "empty" to emptyList()))
+        assertEquals(listOf("same", "unique", "same", "alias"), rows.map { it.id })
+        assertEquals(listOf("openai", "openai", "custom", "custom"), rows.map { it.provider })
+        assertEquals(rows.size, rows.map { it.key }.distinct().size)
+        assertEquals(listOf("Same · openai", "Unique", "Same · custom", "alias"), rows.map { it.name })
+        assertNotEquals(ComposerCatalogModel("a", "bc", "").key,
+            ComposerCatalogModel("ab", "c", "").key)
+    }
+
+    @Test fun sliderUsesOnlyDeclaredOrderedEffortsAndRemembersThemPerProviderModel() {
+        val declared = org.json.JSONArray()
+        listOf("xhigh", "medium", "low", "medium", "provider-defined").forEach {
+            declared.put(JSONObject().put("reasoningEffort", it))
+        }
+        val models = listOf(JSONObject().put("id", "a").put("supportedReasoningEfforts", declared),
+            JSONObject().put("id", "b"))
+        assertEquals(listOf("", "low", "medium", "xhigh", "provider-defined"),
+            ComposerModelPolicy.sliderEfforts(models, "a"))
+        assertEquals(listOf(""), ComposerModelPolicy.sliderEfforts(models, "b"))
+        val a = ComposerModelPolicy.withEffort(ComposerModelPolicy.choose(ComposerTaskOptions(),
+            "one", "a", models), "xhigh")
+        val other = ComposerModelPolicy.choose(a, "two", "a", models)
+        assertEquals("", other.effort)
+        assertEquals("xhigh", ComposerModelPolicy.choose(other, "one", "a", models).effort)
+        assertEquals("极高", ComposerModelPolicy.sliderLabel("xhigh"))
+    }
+
 }

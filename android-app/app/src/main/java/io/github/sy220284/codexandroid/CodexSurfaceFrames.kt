@@ -116,6 +116,7 @@ internal fun CodexPopupMenu(expanded: Boolean, onDismissRequest: () -> Unit,
     floating: Boolean = false,
     focusable: Boolean = true,
     topClearance: Dp = 0.dp,
+    scrollContent: Boolean = true,
     content: @Composable ColumnScope.() -> Unit) {
     val properties = androidx.compose.ui.window.PopupProperties(focusable = focusable, dismissOnClickOutside = true)
     val clearancePx = with(LocalDensity.current) { topClearance.roundToPx() }
@@ -130,8 +131,8 @@ internal fun CodexPopupMenu(expanded: Boolean, onDismissRequest: () -> Unit,
             Surface(modifier = modifier.workEntrance(WorkMotion.Menu), shape = RoundedCornerShape(20.dp),
                 color = Ink.elevated, contentColor = Ink.parchment, shadowElevation = 8.dp,
                 border = BorderStroke(1.dp, Ink.border.copy(alpha = .75f))) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
-                    content = content)
+                val body = if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier
+                Column(body.padding(vertical = 8.dp), content = content)
             }
         }
     } else {

@@ -3,6 +3,9 @@ package io.github.sy220284.codexandroid
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,150 +69,207 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
         else -> ThreadComposerDrafts.key(active, workspace)
     }
     val drafts by vm.composerDrafts.collectEntries(owner)
-    val draft = drafts[owner] ?: ComposerDraft()
-    val options = draft.options
-    val providerData by vm.data.collectEntries("providers")
-    val draftProvider = ComposerProviderScope.provider(options.modelProvider)
+    val options = drafts[owner]?.options ?: ComposerTaskOptions()
+    val providerData by vm.data.collectEntries("providers", "config", "composerThread:$active")
+    val defaultProvider = ComposerProviderScope.provider(providerData["providers"]?.optString("defaultProviderId"))
     val currentProvider = if (active != null) ComposerProviderScope.provider(threadProvider)
-        else draftProvider ?: ComposerProviderScope.provider(providerData["providers"]?.optString("defaultProviderId"))
-    var targetProvider by remember(owner) { mutableStateOf<String?>(null) }
-    var choosingProvider by remember(owner) { mutableStateOf(false) }
-    var confirmModel by remember(owner) { mutableStateOf<String?>(null) }
-    val scopedProvider = targetProvider ?: if (active != null) currentProvider else draftProvider
-    val catalogKey = ComposerProviderScope.catalogKey(scopedProvider,
-        ComposerProviderScope.provider(providerData["providers"]?.optString("defaultProviderId")))
-    val models by vm.data.collectEntries(catalogKey)
+        else ComposerProviderScope.provider(options.modelProvider) ?: defaultProvider
+    val providers = remember(providerData["providers"], defaultProvider) {
+        (records(providerData["providers"]).mapNotNull { ComposerProviderScope.provider(it.optString("id")) } +
+            listOfNotNull(defaultProvider)).distinct()
+    }
+    val keys = remember(providers, defaultProvider) {
+        providers.associateWith { ComposerProviderScope.catalogKey(it, defaultProvider) }
+    }
+    val catalogKeys = keys.values.toTypedArray()
+    val data by vm.data.collectEntries(*catalogKeys)
+    val loading by vm.loading.collectProjection { it.intersect(keys.values.toSet() + "providers") }
+    val errors by vm.errors.collectEntries("providers", *catalogKeys)
     val running by vm.running.collectAsStateWithLifecycle()
     val creating by vm.firstThreadStarting.collectAsStateWithLifecycle()
     val switching by vm.threadSwitching.collectAsStateWithLifecycle()
     val restarting by vm.connectionRestarter.busy.collectAsStateWithLifecycle()
     val transfer by AppDataTransfer.state.collectProjection { it.busy }
-    val loading by vm.loading.collectProjection { catalogKey in it }
-    val errors by vm.errors.collectEntries(catalogKey)
-    val engineStatus by vm.bridge.status.collectAsStateWithLifecycle()
-    val connected = engineStatus == EngineStatus.Connected
-    LaunchedEffect(engineStatus, owner, scopedProvider, providerData["providers"]?.optString("defaultProviderId")) {
+    val status by vm.bridge.status.collectAsStateWithLifecycle()
+    val account by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
+    val session by vm.bridge.connectedSession.collectAsStateWithLifecycle()
+    val connected = status == EngineStatus.Connected
+    LaunchedEffect(status, owner, account, session, keys) {
         if (connected) {
             vm.ensureCatalog("providers", "modelProvider/list")
-            vm.ensureCatalog(catalogKey, "model/list", ComposerProviderScope.request(scopedProvider))
+            keys.forEach { (provider, key) ->
+                vm.ensureCatalog(key, "model/list", ComposerProviderScope.request(provider))
+            }
         }
     }
-    val available = remember(models[catalogKey]) { records(models[catalogKey]) }
-    val providers = records(providerData["providers"]).map {
-        CodexChoice(it.optString("id"), PresentationPolicy.providerName(it.optString("name")))
-    }.filter { it.id.isNotBlank() }
-    val providerName = providers.firstOrNull { it.id == (scopedProvider ?: currentProvider) }?.title
-        ?: (scopedProvider ?: currentProvider ?: "默认服务商")
-    val selectable = connected && ComposerOptionAccess.canChange(active != null, running,
-        targetProvider == null, creating, switching, restarting, transfer) &&
-        (active == null || currentProvider != null)
-    val catalogReady = selectable && models[catalogKey] != null
+    val catalogs = remember(data, keys) { keys.mapValues { (_, key) -> records(data[key]) } }
+    // Keep native catalog order stable while the user is scrolling. Never group by provider/capability.
+    val rows = remember(catalogs) { ComposerModelPolicy.catalogRows(catalogs) }
+    val currentCatalog = catalogs[currentProvider].orEmpty()
+    val thread = providerData["composerThread:$active"]?.optJSONObject("thread")
+    val configured = providerData["config"]?.optJSONObject("config")
+    val inherited = if (active != null) ComposerProviderScope.provider(thread?.optString("model"))
+        else if (currentProvider == defaultProvider) ComposerProviderScope.provider(configured?.optString("model"))
+        else null
+    val selectedId = options.model.ifBlank {
+        inherited ?: (if (active == null) currentCatalog.firstOrNull { !it.optBoolean("hidden") && it.optBoolean("isDefault") }
+            ?.let { it.optString("id").ifBlank { it.optString("model") } } else null).orEmpty()
+    }
+    val selectedModel = ComposerModelPolicy.model(currentCatalog, selectedId)
+    val selected = rows.firstOrNull { it.provider == currentProvider && it.id ==
+        selectedModel?.let { item -> item.optString("id").ifBlank { item.optString("model") } } }
+    val selectedEffort = if (options.model.isNotBlank()) options.effort else
+        (if (active != null) ComposerProviderScope.provider(thread?.optString("reasoningEffort"))
+        else if (currentProvider == defaultProvider) ComposerProviderScope.provider(configured?.optString("model_reasoning_effort"))
+        else null).orEmpty()
+    val enabled = connected && ComposerOptionAccess.canChange(active != null, running, true,
+        creating, switching, restarting, transfer) && (active == null || currentProvider != null)
+    var pending by remember(owner, account, session) { mutableStateOf<ComposerCatalogModel?>(null) }
+    var pendingEffort by remember(owner, account, session) { mutableStateOf("") }
+    var confirming by remember(owner, account, session) { mutableStateOf(false) }
+    val target = pending?.let { candidate -> rows.firstOrNull { it.key == candidate.key } }
+    val shown = target ?: selected
+    val efforts = if (shown == null) listOf("") else
+        ComposerModelPolicy.sliderEfforts(catalogs[shown.provider].orEmpty(), shown.id)
+    val effort = (if (target != null) pendingEffort else selectedEffort).takeIf { it in efforts }.orEmpty()
+    fun canSelect(row: ComposerCatalogModel): Boolean =
+        enabled && keys[row.provider] in data.keys &&
+            (active == null || row.provider == currentProvider || !running)
+    fun owns(): Boolean = vm.composerOwner(vm.activeThread.value) == owner &&
+        vm.catalogWarmup.accountRevision.value == account && vm.bridge.connectedSession.value == session
     fun reload() {
-        if (connected) vm.refresh(catalogKey, "model/list", ComposerProviderScope.request(scopedProvider, true))
-        else vm.connect()
+        if (!connected) vm.connect()
+        else {
+            vm.refresh("providers", "modelProvider/list")
+            keys.forEach { (provider, key) ->
+                if (key !in loading) vm.refresh(key, "model/list", ComposerProviderScope.request(provider, true))
+            }
+        }
     }
-    if (choosingProvider) {
-        CodexChoiceSheet(title = if (active == null) "选择服务商" else "切换服务商继续对话",
-            description = if (active == null) "选择已配置的服务商，再选择模型。"
-                else "跨服务商会创建保留历史的新会话，原会话与草稿保留。",
-            anchored = anchored, choices = (if (active == null) listOf(CodexChoice("", "遵循默认服务商")) else emptyList()) + providers,
-            selectedId = scopedProvider ?: currentProvider, enabled = selectable && !running,
-            onSelect = { id ->
-                if (active == null) vm.chooseComposerProvider(id)
-                else targetProvider = id.takeIf { it != currentProvider }
-                choosingProvider = false
-            }, onDismiss = { choosingProvider = false })
-        return
+    fun finish() {
+        if (target != null && active != null && canSelect(target) && owns()) confirming = true
+        else if (pending == null) onDismiss()
     }
-    val candidate = confirmModel
-    val destination = targetProvider
-    if (candidate != null && destination != null && active != null) {
-        val source = requireNotNull(active)
-        CodexConfirmDialog(title = "使用 $candidate 继续对话？",
+    val destination = target
+    if (confirming && destination != null && active != null) {
+        val providerName = records(providerData["providers"]).firstOrNull { it.optString("id") == destination.provider }
+            ?.optString("name")?.let(PresentationPolicy::providerName) ?: destination.provider
+        CodexConfirmDialog(title = "使用 ${destination.name} 继续对话？",
             message = "将在 $providerName 下创建包含既有对话历史的新会话，后续请求可能将历史内容发送给该服务商。原会话和未发送草稿继续保留。",
-            confirmLabel = "切换并继续", confirmEnabled = catalogReady && !running,
-            onConfirm = { confirmModel = null; vm.conversationActions.fork(source, modelProvider = destination, model = candidate); onDismiss() },
-            onDismiss = { confirmModel = null })
+            confirmLabel = "切换并继续", confirmEnabled = canSelect(destination) && !running,
+            onConfirm = {
+                if (owns() && canSelect(destination) && !running) {
+                    val chosen = ComposerModelPolicy.choose(options.copy(mode = "default"), destination.provider,
+                        destination.id, catalogs[destination.provider].orEmpty())
+                    val next = ComposerModelPolicy.withEffort(chosen, effort)
+                    vm.conversationActions.fork(active, modelProvider = destination.provider, model = destination.id,
+                        composerOptions = next)
+                    onDismiss()
+                }
+            }, onDismiss = { confirming = false })
         return
     }
-    val selected = if (destination == null) options.model else ""
-    val choices = remember(available, options.recentModels, scopedProvider, currentProvider, draft.images.isNotEmpty()) {
-        val provider = scopedProvider ?: currentProvider
-        available.filter { !it.optBoolean("hidden") }.map { item ->
-            val id = item.optString("id").ifBlank { item.optString("model") }
-            val name = item.optString("displayName").ifBlank { id }
-            val kinds = ComposerModelPolicy.inputKinds(item)
-            val detail = listOfNotNull(
-                "最近使用".takeIf { ComposerModelPolicy.recentRank(options, provider, id) != Int.MAX_VALUE },
-                "服务商默认".takeIf { item.optBoolean("isDefault") },
-                when {
-                    "image" in kinds && "audio" in kinds -> if (provider == "openai") "图片 · 音频 · 视频抽帧+音轨" else "可尝试图片、音频与视频采样"
-                    "image" in kinds -> if (provider == "openai") "支持图片 · 无声视频抽帧" else "可尝试图片 · 无声视频抽帧"
-                    "audio" in kinds -> "音频"
-                    kinds == listOf("text") && draft.images.isNotEmpty() -> "仅文本 · 当前草稿含媒体"
-                    kinds == listOf("text") -> "仅文本"
-                    else -> null
-                },
-                "可调思考强度".takeIf { ComposerModelPolicy.efforts(available, id).isNotEmpty() },
-                id.takeIf { it != name }).joinToString(" · ")
-            val group = when {
-                ComposerModelPolicy.recentRank(options, provider, id) != Int.MAX_VALUE -> "最近使用"
-                "image" in kinds && "audio" in kinds -> "图片和音频"
-                "image" in kinds -> if (provider == "openai") "支持图片" else "可发送图片"
-                "audio" in kinds -> "可发送音频"
-                "text" in kinds -> "文字"
-                else -> "其他能力"
-            }
-            CodexChoice(id, name, detail.ifBlank { item.optString("description") }, group)
-        }.filter { it.id.isNotBlank() }.distinctBy { it.id }
-            .sortedBy { ComposerModelPolicy.recentRank(options, provider, it.id) }
+    LaunchedEffect(pending, target, enabled, running) {
+        if (pending != null && (target == null || !enabled || running)) {
+            pending = null
+            confirming = false
+        }
     }
-    val efforts = remember(available, selected) { ComposerModelPolicy.efforts(available, selected) }
-    CodexChoiceSheet(
-        title = if (destination != null) "选择 $providerName 模型" else "切换模型",
-        anchored = anchored,
-        description = when {
-            !connected -> "连接尚未恢复，可查看已有选择。"
-            running -> "当前任务保持运行；此处仅设置下一次普通发送，已排队任务不变。"
-            loading && !catalogReady -> "正在读取可用模型…"
-            errors[catalogKey] != null -> "目录更新失败，可继续使用已选模型或重新读取；实际调用由服务商确认。"
-            destination != null -> "选择模型后确认跨服务商交接。"
-            else -> "仅影响后续任务 · $providerName"
-        },
-        choices = (if (destination == null) listOf(CodexChoice("", if (active == null) "使用默认模型" else "沿用会话模型")) else emptyList()) + choices,
-        selectedId = selected, enabled = selectable && (destination == null || catalogReady),
-        recoveryLabel = if (!connected) "重新连接" else if (errors[catalogKey] != null || (!loading && choices.isEmpty())) "重新读取" else null,
-        onRecovery = { reload() },
-        recoveryMessage = if (!connected) "连接恢复后可以选择模型。" else "可重新获取当前服务商目录。",
-        loading = loading,
-        wide = true,
-        extraContent = {
+    val failed = errors.isNotEmpty()
+    val reading = loading.isNotEmpty() || (connected && providerData["providers"] == null && !failed)
+    val content: @Composable ColumnScope.() -> Unit = {
+        ComposerFlatModelPicker(rows, shown?.key, efforts, effort,
+            canSelect = { canSelect(it) },
+            effortEnabled = shown != null && canSelect(shown),
+            reading = reading,
+            problem = when {
+                !connected -> "连接尚未恢复"
+                failed -> "部分模型目录读取失败"
+                !reading && rows.isEmpty() -> "暂无可用模型"
+                else -> null
+            },
+            onReload = { reload() },
+            onSelect = { row ->
+                if (owns() && canSelect(row)) {
+                    if (active != null && row.provider != currentProvider) {
+                        pending = row
+                        pendingEffort = ComposerModelPolicy.choose(options, row.provider, row.id,
+                            catalogs[row.provider].orEmpty()).effort
+                    } else {
+                        pending = null
+                        vm.chooseComposerModel(row.provider, row.id)
+                    }
+                }
+            },
+            onEffort = { value ->
+                if (owns() && shown != null && canSelect(shown)) {
+                    if (target != null) pendingEffort = value
+                    else vm.chooseComposerModel(shown.provider, shown.id, value)
+                }
+            })
+    }
+    if (anchored) CodexFloatingMenu("切换模型", onDismiss, wide = true, scrollContent = false,
+        headerAction = {
+            CodexTextAction(onClick = { finish() }) {
+                Text("完成", color = Ink.coral)
+            }
+        }, content = content)
+    else CodexOverlayFrame(onDismissRequest = onDismiss, containerColor = Ink.elevated, contentColor = Ink.parchment) {
+        Column(Modifier.fillMaxWidth().heightIn(max = atlasSheetHeight()).navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    AtlasSettingsActionRow("服务商", providerName, CodexGlyph.Dns,
-                        onClick = { choosingProvider = true }, enabled = selectable && !running && providers.isNotEmpty(),
-                        outlined = false)
-                }
-                if (connected && errors[catalogKey] == null && (loading || choices.isNotEmpty())) {
-                    CodexRefreshIcon(loading, { reload() }, "刷新模型目录")
+                Text("切换模型", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                CodexTextAction(onClick = { finish() }) { Text("完成", color = Ink.coral) }
+            }
+            content()
+        }
+    }
+}
+
+/** The list alone scrolls; header and effort controls keep their own measured space. */
+@Composable
+internal fun ColumnScope.ComposerFlatModelPicker(
+    rows: List<ComposerCatalogModel>, selectedKey: String?, efforts: List<String>, effort: String,
+    canSelect: (ComposerCatalogModel) -> Boolean, effortEnabled: Boolean,
+    reading: Boolean, problem: String?, onReload: () -> Unit,
+    onSelect: (ComposerCatalogModel) -> Unit, onEffort: (String) -> Unit
+) {
+    LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 264.dp)
+        .selectableGroup().testTag("composer-model-list")) {
+        if (reading) item(key = "reading") { AtlasOperationProgress("正在读取模型") }
+        if (problem != null) item(key = "problem") {
+            CodexNotice(problem, NoticeTone.Warning, actionLabel = "重试", onAction = onReload)
+        }
+        items(rows, key = { it.key }, contentType = { "model" }) { row ->
+            CodexFloatingMenuRow(row.name, onClick = { onSelect(row) },
+                selected = row.key == selectedKey, enabled = canSelect(row), selectedColor = Ink.coral,
+                modifier = Modifier.testTag("composer-model-" + row.key))
+        }
+    }
+    HorizontalDivider(color = Ink.border)
+    val currentIndex = efforts.indexOf(effort).coerceAtLeast(0)
+    var preview by remember(selectedKey, efforts, currentIndex, effortEnabled) { mutableIntStateOf(currentIndex) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).testTag("composer-effort")) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("思考强度", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text(ComposerModelPolicy.sliderLabel(efforts[preview]), color = if (effortEnabled) Ink.coral else Ink.muted,
+                style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("composer-effort-value"))
+        }
+        if (efforts.size >= 2) {
+            CodexDiscreteSlider(preview, efforts.size, effortEnabled,
+                onPreview = { preview = it },
+                onFinished = { if (effortEnabled && preview != currentIndex) onEffort(efforts[preview]); preview = currentIndex },
+                modifier = Modifier.testTag("composer-effort-slider"), accent = Ink.coral)
+            // Long custom effort names stay readable in the current-value label.
+            val marks = if (efforts.size <= 5 && codexEffectiveFontScale() <= 1.3f) efforts else listOf(efforts.first(), efforts.last())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                marks.forEach { mark ->
+                    Text(ComposerModelPolicy.sliderLabel(mark), color = if (mark == efforts[preview]) Ink.coral else Ink.muted,
+                        style = MaterialTheme.typography.labelSmall)
                 }
             }
-            if (destination == null) Column(Modifier.fillMaxWidth().testTag("composer-effort"),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("思考强度", style = MaterialTheme.typography.titleSmall)
-                if (efforts.isEmpty()) Text(if (selected.isBlank()) "沿用会话或默认强度" else "此模型未提供可选强度",
-                    color = Ink.muted, style = MaterialTheme.typography.bodySmall)
-                else (listOf("" to "默认") + efforts.map { it to PresentationPolicy.reasoningLabel(it) }).chunked(3).forEach { group ->
-                    AtlasCompactChoice(options.effort, group, onSelect = { vm.chooseComposerEffort(it) },
-                        enabled = catalogReady, tagPrefix = "composer-effort-")
-                }
-            }
-            if (destination != null) CodexTextAction(onClick = { targetProvider = null }) { Text("返回当前服务商") }
-            else CodexTextAction(onClick = onDismiss) { Text("完成") }
-        },
-        onSelect = { id -> if (destination == null) vm.chooseComposerModel(id) else confirmModel = id },
-        onDismiss = onDismiss
-    )
+        }
+    }
 }
 
 @Composable

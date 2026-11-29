@@ -29,7 +29,8 @@ internal class ConversationActionController(private val vm: CodexViewModel) {
         }
     }
 
-    fun fork(id: String, lastTurnId: String? = null, modelProvider: String? = null, model: String? = null) = with(vm) {
+    fun fork(id: String, lastTurnId: String? = null, modelProvider: String? = null, model: String? = null,
+        composerOptions: ComposerTaskOptions? = null) = with(vm) {
         if (!available(id)) return@with
         val key = "threadFork:$id"
         val params = JSONObject().put("threadId", id).put("excludeTurns", true)
@@ -41,6 +42,15 @@ internal class ConversationActionController(private val vm: CodexViewModel) {
             if (model.isNullOrBlank()) {
                 errors.value = errors.value + ("conversation" to "请选择目标模型")
                 return@with
+            }
+            if (composerOptions != null) {
+                val catalog = records(data.value[modelCatalogKey(modelProvider)])
+                if (targetModel == null || composerOptions.model != model ||
+                    composerOptions.modelProvider != modelProvider ||
+                    (composerOptions.effort.isNotBlank() && composerOptions.effort !in ComposerModelPolicy.efforts(catalog, model))) {
+                    errors.value = errors.value + ("conversation" to "目标模型目录已变化，请重新选择")
+                    return@with
+                }
             }
             params.put("modelProvider", modelProvider).put("model", model)
         }
@@ -54,6 +64,11 @@ internal class ConversationActionController(private val vm: CodexViewModel) {
                     forked?.optString("model").orEmpty() in identifiers && !newId.isNullOrBlank() && newId != id) {
                     "新会话的模型或服务商回执不匹配，请在侧栏核对；原会话已保留"
                 }
+            }
+            if (!newId.isNullOrBlank() && modelProvider != null && composerOptions != null) {
+                // Persist the chosen next-turn effort only for the verified new thread.
+                // The source draft and its running/queued turns are untouched.
+                composerDrafts.update { ThreadComposerDrafts.options(it, newId, composerOptions) }
             }
             if (!newId.isNullOrBlank() && activeThread.value == id) chooseThread(newId)
         })

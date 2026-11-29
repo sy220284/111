@@ -645,6 +645,10 @@ class UiNavigationInstrumentedTest {
         rule.onNodeWithTag("codex-floating-menu").assertIsDisplayed()
         rule.onNodeWithTag("composer-effort").assertExists()
         rule.onNodeWithTag("codex-floating-title").assertTextEquals("切换模型")
+        rule.onNodeWithTag("composer-model-list").assertExists()
+        rule.onNodeWithText("服务商", substring = false).assertDoesNotExist()
+        rule.onNodeWithText("使用默认模型", substring = false).assertDoesNotExist()
+        rule.onNodeWithText("完成", substring = false).assertIsDisplayed()
         capture("model-sheet-android.png") { rule.onNodeWithTag("composer-effort").assertIsDisplayed() }
         pressSystemBack()
         rule.onNodeWithTag("codex-floating-menu").assertDoesNotExist()
