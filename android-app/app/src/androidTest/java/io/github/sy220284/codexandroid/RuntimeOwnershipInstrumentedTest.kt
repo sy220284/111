@@ -195,7 +195,7 @@ class RuntimeOwnershipInstrumentedTest {
             val backup = output.toByteArray()
             java.util.zip.ZipInputStream(backup.inputStream()).use { archive ->
                 org.junit.Assert.assertEquals("manifest.txt", archive.nextEntry.name)
-                org.junit.Assert.assertEquals("111-local-backup-version:4", archive.readBytes().toString(Charsets.UTF_8))
+                org.junit.Assert.assertEquals("111-local-backup-version:5", archive.readBytes().toString(Charsets.UTF_8))
             }
             // Repack with valid ZIP CRCs so the checks exercise the backup
             // inventory, not the ZIP reader's own corruption detection.

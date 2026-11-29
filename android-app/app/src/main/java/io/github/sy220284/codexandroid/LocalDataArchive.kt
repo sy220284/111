@@ -23,14 +23,17 @@ import kotlinx.coroutines.flow.first
 
 /** Portable, on-device backup; never accesses a server or contacts a third party. */
 internal object LocalDataArchive {
-    private const val ARCHIVE_MARKER = "111-local-backup-version:4"
+    // V5 supports per-record draft preferences. V4 remains readable, but old
+    // clients reject V5 instead of importing preferences they cannot decode.
+    private const val ARCHIVE_MARKER = "111-local-backup-version:5"
+    private const val CHECKSUM_ARCHIVE_MARKER = "111-local-backup-version:4"
     private const val MEDIA_ARCHIVE_MARKER = "111-local-backup-version:3"
     private const val PREVIOUS_ARCHIVE_MARKER = "111-local-backup-version:2"
     private const val LEGACY_ARCHIVE_MARKER = "111-local-backup-version:1"
     private val PROJECTS_PREFIX = File("files", "projects").invariantSeparatorsPath
-    private const val MAX_FILES = 15000
-    private const val MAX_FILE_BYTES = 256L * 1024 * 1024
-    private const val MAX_TOTAL_BYTES = 1024L * 1024 * 1024
+    private const val MAX_FILES = BackupIntegrity.MAX_ENTRIES
+    private const val MAX_FILE_BYTES = BackupIntegrity.MAX_BYTES
+    private const val MAX_TOTAL_BYTES = BackupIntegrity.MAX_TOTAL
     private const val READY = ".codex-restore-ready"
     private const val STAGED = ".codex-restore-staged"
     private const val INCOMING = ".codex-restore-incoming"
@@ -73,63 +76,86 @@ internal object LocalDataArchive {
             "暂存备份文件不属于允许迁移的数据"
         } }
 
-    /** Streams the selected user data directly into the system document provider. */
-    fun export(context: Context, output: OutputStream, workspaceRoot: File = WorkspaceStorage.root(context)): Int {
+    internal data class ExportEntry(val name: String, val file: File, val root: File, val size: Long)
+    internal data class ExportPlan(val entries: List<ExportEntry>)
+
+    /** Validate the complete portable inventory before opening the chosen document. */
+    fun planExport(context: Context, workspaceRoot: File = WorkspaceStorage.root(context)): ExportPlan {
         val privateRoot = context.filesDir.canonicalFile
         BackupCheckpointValidation.verifyStore(File(privateRoot, AnswerCheckpointFormat.ROOT))
         PortableMediaArchive.verify(privateRoot, File(privateRoot, PortableMediaFormat.ATTACHMENTS))
         val prefsRoot = File(context.applicationInfo.dataDir, "shared_prefs").canonicalFile
-        var count = 0
+        val entries = linkedMapOf<String, ExportEntry>()
+        var total = 0L
+        for ((prefix, root) in listOf("files" to privateRoot, PROJECTS_PREFIX to workspaceRoot.canonicalFile, "shared_prefs" to prefsRoot)) {
+            if (!root.isDirectory) continue
+            root.walkTopDown().onEnter { directory ->
+                val allowed = directory == root || (directory != WorkspaceStorage.legacyRoot(context) &&
+                    BackupDataPolicy.mayContain("$prefix/" + directory.relativeTo(root).invariantSeparatorsPath))
+                if (allowed) require(!Files.isSymbolicLink(directory.toPath())) { "备份目录包含符号链接：" + directory.name }
+                allowed
+            }.filter { it != root && (!it.isDirectory || Files.isSymbolicLink(it.toPath())) }.forEach { file ->
+                val name = "$prefix/" + file.relativeTo(root).invariantSeparatorsPath
+                if (!validatePath(name)) return@forEach
+                validateExportFile(file, root)
+                val size = file.length()
+                if (entries.size >= MAX_FILES) throw IOException("数据文件数量超过备份上限")
+                if (size > MAX_FILE_BYTES || size > MAX_TOTAL_BYTES - total)
+                    throw IOException("单文件超过 256 MiB 或总量超过 1 GiB，请整理工作区后重试")
+                require(name.length in 1..BackupIntegrity.MAX_NAME && name.none(Char::isISOControl) &&
+                    name !in entries) { "备份路径无效或重复" }
+                entries[name] = ExportEntry(name, file, root, size)
+                total += size
+            }
+        }
+        require(entries.isNotEmpty()) { "没有可导出的工作数据" }
+        return ExportPlan(entries.values.toList())
+    }
+
+    private fun validateExportFile(file: File, root: File) {
+        require(!Files.isSymbolicLink(file.toPath()) && file.isFile) { "备份包含不可移植的文件：" + file.name }
+        require(file.canonicalFile.path.startsWith(root.path + File.separator)) { "备份文件路径越界：" + file.name }
+    }
+
+    /** Direct stream with bounded bytes and a checksum over the actual exported content. */
+    fun export(context: Context, output: OutputStream, workspaceRoot: File = WorkspaceStorage.root(context)): Int =
+        export(planExport(context, workspaceRoot), output)
+
+    fun export(plan: ExportPlan, output: OutputStream): Int {
         var total = 0L
         val records = linkedMapOf<String, BackupIntegrity.Record>()
+        val bytes = ByteArray(65536)
         ZipOutputStream(BufferedOutputStream(output)).use { archive ->
             archive.putNextEntry(ZipEntry("manifest.txt"))
             archive.write(ARCHIVE_MARKER.toByteArray(Charsets.UTF_8))
             archive.closeEntry()
-            for ((prefix, root) in listOf("files" to privateRoot, PROJECTS_PREFIX to workspaceRoot.canonicalFile, "shared_prefs" to prefsRoot)) {
-                if (!root.isDirectory) continue
-                root.walkTopDown().onEnter { directory ->
-                    val allowed = directory == root || (directory != WorkspaceStorage.legacyRoot(context) &&
-                        BackupDataPolicy.mayContain("$prefix/" + directory.relativeTo(root).invariantSeparatorsPath))
-                    if (allowed) require(!Files.isSymbolicLink(directory.toPath())) { "备份目录包含符号链接：" + directory.name }
-                    allowed
-                }.filter { it != root && (!it.isDirectory || Files.isSymbolicLink(it.toPath())) }.forEach { file ->
-                    val name = "$prefix/" + file.relativeTo(root).invariantSeparatorsPath
-                    if (!validatePath(name)) return@forEach
-                    require(!Files.isSymbolicLink(file.toPath()) && file.isFile) { "备份包含不可移植的文件：" + file.name }
-                    val canonical = file.canonicalFile
-                    require(canonical.path.startsWith(root.path + File.separator)) { "备份文件路径越界：" + file.name }
-                    if (++count > MAX_FILES) throw IOException("数据文件数量超过备份上限")
-                    if (file.length() > MAX_FILE_BYTES ||
-                        total + file.length() > MAX_TOTAL_BYTES) {
-                        throw IOException("数据量超出 1 GiB 备份上限，请整理工作区后重试")
+            for ((name, file, root, size) in plan.entries) {
+                validateExportFile(file, root)
+                require(file.length() == size) { "备份文件在导出前发生变化：" + file.name }
+                val integrity = BackupIntegrity.Accumulator()
+                archive.putNextEntry(ZipEntry(name))
+                file.inputStream().buffered().use { input ->
+                    var fileSize = 0L
+                    while (true) {
+                        val n = input.read(bytes)
+                        if (n < 0) break
+                        fileSize += n
+                        total += n
+                        if (fileSize > size || total > MAX_TOTAL_BYTES)
+                            throw IOException("文件在导出期间发生变化")
+                        integrity.update(bytes, n)
+                        archive.write(bytes, 0, n)
                     }
-                    require(name.length <= 4096 && name.none(Char::isISOControl) && name !in records) { "备份路径无效或重复" }
-                    val integrity = BackupIntegrity.Accumulator()
-                    archive.putNextEntry(ZipEntry(name))
-                    file.inputStream().buffered().use { input ->
-                        val bytes = ByteArray(65536)
-                        var fileSize = 0L
-                        while (true) {
-                            val n = input.read(bytes)
-                            if (n < 0) break
-                            fileSize += n
-                            total += n
-                            if (fileSize > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES)
-                                throw IOException("文件在导出期间超过备份上限")
-                            integrity.update(bytes, n)
-                            archive.write(bytes, 0, n)
-                        }
-                    }
-                    archive.closeEntry()
-                    records[name] = integrity.finish()
+                    require(fileSize == size) { "文件在导出期间发生变化" }
                 }
+                archive.closeEntry()
+                records[name] = integrity.finish()
             }
             archive.putNextEntry(ZipEntry(BackupIntegrity.ENTRY))
             BackupIntegrity.write(archive, records)
             archive.closeEntry()
         }
-        return count
+        return records.size
     }
 
     /** Verify, bound and stage a ZIP without touching any running Codex data. */
@@ -155,10 +181,10 @@ internal object LocalDataArchive {
                     size += count
                 }
                 val format = String(bytes, 0, size, Charsets.UTF_8)
-                require(size == ARCHIVE_MARKER.length && format in setOf(ARCHIVE_MARKER, MEDIA_ARCHIVE_MARKER, PREVIOUS_ARCHIVE_MARKER, LEGACY_ARCHIVE_MARKER) &&
+                require(size == ARCHIVE_MARKER.length && format in setOf(ARCHIVE_MARKER, CHECKSUM_ARCHIVE_MARKER, MEDIA_ARCHIVE_MARKER, PREVIOUS_ARCHIVE_MARKER, LEGACY_ARCHIVE_MARKER) &&
                     archive.read() == -1) { "备份格式或版本不受支持" }
                 val legacy = format == LEGACY_ARCHIVE_MARKER
-                val checksummed = format == ARCHIVE_MARKER
+                val checksummed = format == ARCHIVE_MARKER || format == CHECKSUM_ARCHIVE_MARKER
                 var verified = false
                 archive.closeEntry()
                 while (true) {
@@ -398,9 +424,10 @@ internal object AppDataTransfer {
         scope.launch {
             state.value = try {
                 persistDrafts()
+                val plan = LocalDataArchive.planExport(context.applicationContext)
                 val output = context.contentResolver.openOutputStream(destination)
                     ?: throw IOException("所选位置无法写入")
-                val count = output.use { LocalDataArchive.export(context.applicationContext, it) }
+                val count = output.use { LocalDataArchive.export(plan, it) }
                 DataTransferState(result = "已导出 $count 项到所选文件。保管好备份，其中可能包含私有项目与聊天内容。")
             } catch (failure: Exception) {
                 DataTransferState(result = "导出失败：" + (failure.message ?: "无法写入备份"))

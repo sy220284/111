@@ -48,6 +48,7 @@ internal class TimelineWindowStore(
     private fun write(file: File, start: Long, items: List<TimelineItem>): Written {
         val offsets = ArrayList<Long>(items.size)
         val end = RandomAccessFile(file, "rw").use { output ->
+            if (output.length() < start) throw IOException("已提交历史暂存内容缺失，请重新加载会话")
             output.setLength(start)
             output.seek(start)
             for (item in items) {

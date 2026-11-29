@@ -19,11 +19,14 @@ internal class DraftStorageController(
     val drafts = MutableStateFlow(initial.drafts)
     private val diskWriter = Mutex()
     private var pendingRecovery = initial.recovery
+    private var committed: Map<String, ComposerDraft>? = null
 
     /** Read the current draft only when this writer owns the disk commit. */
     suspend fun persistCurrent() = diskWriter.withLock {
         withContext(Dispatchers.IO) {
-            DraftPersistence.save(context, drafts.value, pendingRecovery)
+            val snapshot = drafts.value.toMap()
+            DraftPersistence.save(context, snapshot, pendingRecovery, committed)
+            committed = snapshot
             pendingRecovery = null
         }
     }

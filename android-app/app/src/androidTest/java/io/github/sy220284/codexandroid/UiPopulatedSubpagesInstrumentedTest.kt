@@ -208,10 +208,13 @@ class UiPopulatedSubpagesInstrumentedTest {
 
     @Test fun imageDraftSurvivesActualAndroidPreferenceRestoreAndPruning() {
         // Device-protected private storage isolates this test from active user drafts.
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
             .createDeviceProtectedStorageContext()
-        val preferences = context.getSharedPreferences("codex-unsent-drafts", 0)
-        val original = preferences.getString("drafts", null)
+        val testStore = "draft-image-test-" + UUID.randomUUID()
+        val context = object : android.content.ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences =
+                app.getSharedPreferences(testStore, mode)
+        }
         val folder = LocalImageAttachments.directory(context).apply {
             assertTrue(isDirectory || mkdirs())
         }
@@ -235,8 +238,7 @@ class UiPopulatedSubpagesInstrumentedTest {
             assertEquals(1, AttachmentRetentionPolicy.prune(folder, emptySet(), future))
             assertTrue("Unreferenced file should be reclaimed", !photo.exists())
         } finally {
-            if (original == null) assertTrue(preferences.edit().remove("drafts").commit())
-            else assertTrue(preferences.edit().putString("drafts", original).commit())
+            app.deleteSharedPreferences(testStore)
             if (photo.exists()) assertTrue(photo.delete())
         }
     }

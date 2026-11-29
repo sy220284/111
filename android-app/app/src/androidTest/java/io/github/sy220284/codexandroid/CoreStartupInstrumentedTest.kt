@@ -58,6 +58,38 @@ class CoreStartupInstrumentedTest {
         } finally { app.deleteSharedPreferences(testStore) }
     }
 
+    @Test fun draftRecordsMigrateIndependentlyAndPreserveDamagedEntry() = runBlocking<Unit> {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        val testStore = "draft-record-test-" + UUID.randomUUID()
+        val context = object : android.content.ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences =
+                app.getSharedPreferences(testStore, mode)
+        }
+        try {
+            val prefs = context.getSharedPreferences("drafts", 0)
+            val old = mapOf("a" to ComposerDraft("old a"), "b" to ComposerDraft("old b"))
+            check(prefs.edit().putString("drafts", DraftPersistence.encode(old)).commit())
+            val storage = DraftStorageController(context, this)
+            assertEquals(old, storage.drafts.value)
+            storage.persistCurrent()
+            assertTrue(!prefs.contains("drafts"))
+            val b = DraftPersistence.ENTRY_PREFIX + "b"
+            val originalB = prefs.getString(b, null)
+            storage.drafts.value = old + ("a" to ComposerDraft("new a"))
+            storage.persistCurrent()
+            assertEquals(originalB, prefs.getString(b, null))
+            check(prefs.edit().putString(b, "{broken").commit())
+            val reopened = DraftStorageController(context, this)
+            assertEquals(mapOf("a" to ComposerDraft("new a")), reopened.drafts.value)
+            reopened.persistCurrent()
+            assertTrue(!prefs.contains(b))
+            assertTrue(prefs.all.any { (key, value) ->
+                key.startsWith("drafts-recovery-") && value.toString().contains("{broken")
+            })
+            assertEquals(reopened.drafts.value, DraftPersistence.restore(context).drafts)
+        } finally { app.deleteSharedPreferences(testStore) }
+    }
+
     @Test fun nativeFeatureDirectoryAndPersistentSwitchRoundTrip() = runBlocking<Unit> {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
         val config = File(app.filesDir, "codex-home/config.toml")
