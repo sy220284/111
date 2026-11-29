@@ -87,7 +87,7 @@ object UiPreferences {
 
 @Composable
 fun ApprovalsPage(vm: CodexViewModel) {
-    val prompts by vm.bridge.prompts.collectAsStateWithLifecycle()
+    val prompts by vm.bridge.prompts.collectProjection { all -> all.filter { it.method != "item/tool/call" } }
     val errors by vm.errors.collectAsStateWithLifecycle()
     val auditRecords by vm.approvalAudit.records.collectAsStateWithLifecycle()
     val auditError by vm.approvalAudit.error.collectAsStateWithLifecycle()
@@ -122,7 +122,9 @@ fun ApprovalQuickSheet(vm: CodexViewModel, threadId: String? = null, onDismiss: 
 }
 
 internal fun List<ServerPrompt>.forThread(threadId: String?): List<ServerPrompt> =
-    if (threadId.isNullOrBlank()) emptyList() else filter { it.params.optString("threadId") == threadId }
+    if (threadId.isNullOrBlank()) emptyList() else filter {
+        it.method != "item/tool/call" && it.params.optString("threadId") == threadId
+    }
 
 /** Complete sheet bound to an explicit prompt snapshot for deterministic rendering. */
 @OptIn(ExperimentalMaterial3Api::class)
