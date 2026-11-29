@@ -49,8 +49,19 @@ class RemoteTransferPoolTest {
             assertTrue(runCatching { one.store.verify(one.entry) }.isFailure)
             two.store.append(two.entry, 0, byteArrayOf(2))
             two.store.verify(two.entry)
-            val retained = (3..6).map { n -> pool.begin(source(n, byteArrayOf(n.toByte()))) }
-            assertTrue((listOf(two) + retained).count { it.entry.file.exists() } <= RemoteTransferPool.MAX_FILES)
+            val retained = (3..6).map { n ->
+                val bytes = byteArrayOf(n.toByte())
+                pool.begin(source(n, bytes)).also { ticket ->
+                    ticket.store.append(ticket.entry, 0, bytes)
+                    ticket.store.verify(ticket.entry)
+                }
+            }
+            // A slot's physical filename can be reused; only its current ticket
+            // has authority to verify or save the newly stored bytes.
+            val valid = (listOf(two) + retained).count { ticket ->
+                runCatching { ticket.store.verify(ticket.entry) }.isSuccess
+            }
+            assertEquals(RemoteTransferPool.MAX_FILES, valid)
         } finally { dir.deleteRecursively() }
     }
 
