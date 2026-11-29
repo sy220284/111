@@ -113,6 +113,7 @@ internal fun ConversationTimelineViewport(
     }
     val hasOlderPage by rememberUpdatedState(olderPageVisible)
     val currentGroupCount by rememberUpdatedState(visibleGroups)
+    val currentTailKey by rememberUpdatedState(if (recoveryCount > 0) "answer-version-recovery" else displayRows.lastOrNull()?.key)
     val currentTail by rememberUpdatedState(if (contextLoading) null else projection?.tail)
     val currentLogicalCount by rememberUpdatedState(logicalGroups)
     val currentPresentation by rememberUpdatedState(if (contextLoading) null else projection)
@@ -151,12 +152,21 @@ internal fun ConversationTimelineViewport(
     LaunchedEffect(scroll, thread, contextLoading) {
         if (contextLoading) return@LaunchedEffect
         var pendingFollow = followTail
-        // One collector per conversation; a stream of deltas must not cancel and restart it.
-        snapshotFlow { TimelineRenderTarget(currentGroupCount, currentLogicalCount, currentTail, hasOlderPage,
-            scroll.layoutInfo.viewportSize.height, scroll.layoutInfo.totalItemsCount,
-            scroll.isScrollInProgress, followTail, scroll.layoutInfo.visibleItemsInfo.lastOrNull { it.index == TimelineViewportPolicy.latestIndex(currentGroupCount, hasOlderPage) }?.size ?: -1,
-            scroll.canScrollForward) }
-            .collect { (count, logicalCount, tail, older, viewportHeight, measuredCount, scrolling, following, tailSize, canForward) ->
+        var previousFollowing = followTail
+        // One collector owns automatic follow. Read one actual layout snapshot
+        // and confirm both the newest row's identity and its geometry.
+        snapshotFlow {
+            val info = scroll.layoutInfo
+            val index = TimelineViewportPolicy.latestIndex(currentGroupCount, hasOlderPage)
+            val tailSize = info.visibleItemsInfo.lastOrNull {
+                it.index == index && it.key == currentTailKey
+            }?.size ?: -1
+            TimelineRenderTarget(currentGroupCount, currentLogicalCount, currentTail, hasOlderPage,
+                info.viewportSize.height, info.totalItemsCount, scroll.isScrollInProgress,
+                followTail, tailSize, scroll.canScrollForward, autoScrolling)
+        }.collect { (count, logicalCount, tail, older, viewportHeight, measuredCount, scrolling, following, tailSize, canForward, automatic) ->
+                val resumedFollowing = following && !previousFollowing
+                previousFollowing = following
                 val viewportChanged = viewportHeight != previousViewportHeight || older != previousOlderPage ||
                     measuredCount != previousMeasuredCount || TimelineViewportPolicy.tailResized(previousTailSize, tailSize)
                 previousMeasuredCount = measuredCount
@@ -181,8 +191,8 @@ internal fun ConversationTimelineViewport(
                     // Preserve a request until the actual lazy layout has measured the
                     // new item count. Visibility changes caused by scrolling cannot
                     // create a fresh request and pull a reader away from history.
-                    pendingFollow = pendingFollow || threadChanged || change.changed || viewportChanged || collapsed
-                    if (pendingFollow && followTail && !autoScrolling && !scrolling && !scroll.isScrollInProgress) {
+                    pendingFollow = pendingFollow || resumedFollowing || threadChanged || change.changed || viewportChanged || collapsed
+                    if (pendingFollow && followTail && !automatic && !autoScrolling && !scrolling && !scroll.isScrollInProgress) {
                         // The next measured geometry, not a frame-clock tick or a
                         // cancelled scroll coroutine, acknowledges a follow request.
                         when (TimelineViewportPolicy.followAction(target, measuredCount, viewportHeight, tailSize, canForward)) {
@@ -200,7 +210,10 @@ internal fun ConversationTimelineViewport(
                                     }
                                 } finally { autoScrolling = false }
                             }
-                            TimelineViewportPolicy.FollowAction.AtEnd -> pendingFollow = false
+                            TimelineViewportPolicy.FollowAction.AtEnd -> {
+                                pendingFollow = false
+                                unreadSteps = 0
+                            }
                         }
                     }
                 }
@@ -250,7 +263,13 @@ internal fun ConversationTimelineViewport(
                     Text(if (loadingEarlier) "正在加载…" else "加载更早记录")
                 }
             }
-            items(displayRows, key = { it.key }) { display ->
+            items(displayRows, key = { it.key }, contentType = { display ->
+                when {
+                    display.page != null -> "reply-page"
+                    display.row.forceActivity || display.row.group.size > 1 -> "activity-group"
+                    else -> display.row.group.singleOrNull()?.kind ?: "message"
+                }
+            }) { display ->
                 val row = display.row
                 val message = if (!display.lastPage) null else row.actionItem ?: row.group.singleOrNull()?.takeIf {
                     row.showActions && ProgressiveReplyProjection.answer(it)
@@ -258,15 +277,17 @@ internal fun ConversationTimelineViewport(
                 val version = message?.let { item -> thread?.let { answerVersions.choice(it, item.turnId) } }
                 val heading = headingTarget?.takeIf { it.rowKey == row.key &&
                     (display.page?.ownsHeading(it.heading) ?: true) }
-                val openFile: ((String) -> Unit)? = if (thread != null && connected) { path ->
-                    val epoch = vm.bridge.connectedSession.value
-                    if (epoch != null && vm.activeThread.value == thread) {
-                        val remote = frame.remote
-                        if (remote != null) remoteDelivery = RemoteDeliveryRequest(thread, remote, path, epoch, vm.catalogWarmup.accountRevision.value)
-                        else filePreview = ModelPreviewRequest("reply-file:" + row.key, thread, epoch,
-                            vm.catalogWarmup.accountRevision.value, frame.workspace, path, null)
-                    }
-                } else null
+                val openFile: ((String) -> Unit)? = remember(thread, connected, row.key, frame.remote, frame.workspace) {
+                    if (thread != null && connected) { path: String ->
+                        val epoch = vm.bridge.connectedSession.value
+                        if (epoch != null && vm.activeThread.value == thread) {
+                            val remote = frame.remote
+                            if (remote != null) remoteDelivery = RemoteDeliveryRequest(thread, remote, path, epoch, vm.catalogWarmup.accountRevision.value)
+                            else filePreview = ModelPreviewRequest("reply-file:" + row.key, thread, epoch,
+                                vm.catalogWarmup.accountRevision.value, frame.workspace, path, null)
+                        }
+                    } else null
+                }
                 CompositionLocalProvider(LocalReplyHeadingNavigation provides heading?.let { entry ->
                     ReplyHeadingNavigation(entry.heading) { headingTarget = null }
                 }, LocalReplyFileOpen provides openFile) {
@@ -283,13 +304,15 @@ internal fun ConversationTimelineViewport(
                     replyPage = display.page, lastPage = display.lastPage, firstPage = display.pageIndex == 0)
                 if (thread != null && display.lastPage) {
                     NativeReplyMetadata(vm, thread, row.group, canSwitchVersion)
-                    row.group.flatMap(AsyncReplyContract::questions).distinctBy { it.id }.forEach { question ->
+                    val questions = remember(row.group) { row.group.flatMap(AsyncReplyContract::questions).distinctBy { it.id } }
+                    questions.forEach { question ->
                         NativeAsyncReplyCard(vm, thread, question,
                             answered(question.id) || answered(question.messageId),
                             frame.running && frame.turnId == question.turnId,
                             connected && !contextLoading && !savingPermissions && !restarting && !steering && !queueBusy)
                     }
-                    row.group.filter { it.kind == "mcpToolCall" }.forEach { item ->
+                    val resourceItems = remember(row.group) { row.group.filter { it.kind == "mcpToolCall" } }
+                    resourceItems.forEach { item ->
                         NativeMcpResourceCard(vm, thread, item, connected && !contextLoading && !restarting)
                     }
                 }
@@ -318,11 +341,10 @@ internal fun ConversationTimelineViewport(
                             userScrolling = false
                             autoScrolling = true
                             try {
+                                // One intentional animated return; the collector
+                                // acknowledges the latest measured tail or continues
+                                // following if another streamed row arrived meanwhile.
                                 scroll.scrollToLatest(latestIndex, animate = !reducedMotion)
-                                if (followTail) {
-                                    scroll.scrollToLatest(TimelineViewportPolicy.latestIndex(currentGroupCount, hasOlderPage), animate = false)
-                                    unreadSteps = 0
-                                }
                             } finally {
                                 autoScrolling = false
                             }
@@ -396,7 +418,7 @@ internal fun ConversationTimelineViewport(
 private data class TimelineRenderTarget(
     val count: Int, val logicalCount: Int, val tail: TimelineItem?, val older: Boolean, val viewportHeight: Int,
     val measuredCount: Int, val scrolling: Boolean, val following: Boolean, val tailSize: Int,
-    val canScrollForward: Boolean
+    val canScrollForward: Boolean, val automatic: Boolean
 )
 
 /** 末项可能是长流式消息，滚动到末项后还要让消息尾部可见。 */

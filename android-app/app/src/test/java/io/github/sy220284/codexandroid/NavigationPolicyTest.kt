@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NavigationPolicyTest {
+    @Test fun onlyCommittedDestinationsExtendPageHistory() {
+        val original = listOf("chat")
+        val visited = NavigationPolicy.commitPageHistory(original, "settings")
+        assertEquals(listOf("chat", "settings"), visited)
+        assertSame(visited, NavigationPolicy.commitPageHistory(visited, "settings"))
+        assertEquals(listOf("chat", "settings", "models"),
+            NavigationPolicy.commitPageHistory(visited, "models"))
+        val long = List(18) { "route-$it" }
+        assertEquals(long.drop(1) + "next", NavigationPolicy.commitPageHistory(long, "next"))
+    }
+
     @Test fun coldStartRouteIsSingleTaskHome() {
         assertEquals("chat", NavigationPolicy.startRoute)
         assertTrue(NavigationPolicy.isCommon(NavigationPolicy.startRoute))

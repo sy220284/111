@@ -45,15 +45,19 @@ internal fun TimelineActivityGroup(
             firstLongPage = firstPage && !lastPage)
         return
     }
-    val active = group.any { it.active() }
-    val failed = group.count { it.failed() }
+    val active = remember(group) { group.any { it.active() } }
+    val failed = remember(group) { group.count { it.failed() } }
     var expandedOverride by rememberSaveable(group.first().id, liveProcess) { mutableStateOf<Boolean?>(null) }
     val expanded = expandedOverride ?: (liveProcess && (liveVisibleIds == null || liveVisibleIds.isNotEmpty()))
     var visibleCount by rememberSaveable(group.first().id) { mutableIntStateOf(20) }
-    val displayed = if (liveProcess && expandedOverride != true && liveVisibleIds != null)
-        group.filter { it.id in liveVisibleIds } else group.take(visibleCount)
-    val summary = group.groupingBy { if (ProgressiveReplyProjection.commentary(it)) "过程回复" else PresentationPolicy.timelineKind(it.kind) }.eachCount()
-        .entries.joinToString(" · ") { (kind, count) -> if (count == 1) kind else "$kind $count 项" }
+    val displayed = remember(group, liveProcess, expandedOverride, liveVisibleIds, visibleCount) {
+        if (liveProcess && expandedOverride != true && liveVisibleIds != null)
+            group.filter { it.id in liveVisibleIds } else group.take(visibleCount)
+    }
+    val summary = remember(group) {
+        group.groupingBy { if (ProgressiveReplyProjection.commentary(it)) "过程回复" else PresentationPolicy.timelineKind(it.kind) }.eachCount()
+            .entries.joinToString(" · ") { (kind, count) -> if (count == 1) kind else "$kind $count 项" }
+    }
     Column(Modifier.fillMaxWidth().testTag("chat-activity-group")
         .padding(vertical = 2.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)

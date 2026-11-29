@@ -121,6 +121,23 @@ def main():
             Path("ui-motion-physical-summary.json").write_text(json.dumps(physical, indent=2), encoding="utf-8")
             print(json.dumps(physical, ensure_ascii=False))
         if result["status"] != "passed" or result["tests"] != 1 or data is None or data["frames"] < 12:
+            # A failed navigation must not prevent a separate transcript measurement.
+            # Keep the original JSON and gate status; isolated frames are diagnostic only.
+            if data is not None and data.get("failed_stage", "").startswith(("drawer_", "settings_")):
+                adb("shell", "am", "force-stop", package)
+                transcript_remote = DEVICE_ROOT + "/ui-motion-transcript.json"
+                adb("shell", "rm", "-f", transcript_remote)
+                transcript_before = environment_snapshot()
+                isolated = execute_instrumentation(["UiMotionPerformanceInstrumentedTest"],
+                    "ui-motion-failure.transcript.log", {**renderer_args, "transcriptOnly": "true"}, timeout=90)
+                transcript_local = Path("ui-motion-failure.transcript.json")
+                transcript_local.unlink(missing_ok=True)
+                pulled_transcript = subprocess.run(["adb", "pull", transcript_remote, str(transcript_local)], check=False)
+                result["isolated_transcript"] = {"diagnosis": isolated,
+                    "before": transcript_before, "after": environment_snapshot(),
+                    "measurement": json.loads(transcript_local.read_text()) if pulled_transcript.returncode == 0 else None}
+                Path("ui-motion-diagnosis.json").write_text(json.dumps(result, indent=2))
+                adb("shell", "am", "force-stop", package)
             # Preserve the original failure and frames. A separate sampled
             # diagnostic execution identifies actual CPU stacks; it never
             # supplies acceptance evidence or replaces the failed measurement.

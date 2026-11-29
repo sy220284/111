@@ -31,6 +31,11 @@ object NavigationPolicy {
     }.fold(emptyList()) { history, route ->
         if (history.lastOrNull() == route) history else history + route
     }
+    /** A queued drawer destination is not a visited page. Only commit an
+     * actual destination, deduplicate consecutive entries and retain the existing bound. */
+    internal fun commitPageHistory(history: List<String>, destination: String): List<String> =
+        if (history.lastOrNull() == destination) history else (history + destination).takeLast(18)
+
     // 设置归属只用于设置项高亮；任务工具与工作区页面有独立归属。
     fun isSettingsChild(id: String) = id in settingsRoutes
     // 所有二级全屏页面保留返回按钮，返回实际来路而非误认为设置页。

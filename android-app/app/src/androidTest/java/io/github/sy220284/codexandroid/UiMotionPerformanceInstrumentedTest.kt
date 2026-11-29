@@ -123,6 +123,15 @@ class UiMotionPerformanceInstrumentedTest {
         val samples = Collections.synchronizedList(mutableListOf<FrameSample>())
         val stageStarts = mutableListOf<Pair<Long, String>>()
         val drawerRoundStarts = mutableListOf<Long>()
+        val transcriptOnly = InstrumentationRegistry.getArguments().getString("transcriptOnly") == "true"
+        var completedDrawerRounds = 0
+        val memory = android.os.Debug.MemoryInfo()
+        fun pssKib(): Int {
+            android.os.Debug.getMemoryInfo(memory)
+            return memory.totalPss
+        }
+        var beforePss = 0
+        var afterPss = 0
         fun beginStage(stage: String) {
             stageStarts.add(System.nanoTime() to stage)
         }
@@ -169,22 +178,27 @@ class UiMotionPerformanceInstrumentedTest {
                 .bufferedReader().use { reader ->
                     reader.readLines().map { it.trim() }.filter { it.startsWith("Pipeline=") }.distinct()
                 }
+            beforePss = pssKib()
             scenario.onActivity {
                 it.window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper))
                 attached = true
             }
-            repeat(4) {
+            if (!transcriptOnly) repeat(4) {
                 drawerRoundStarts.add(System.nanoTime())
                 beginStage("drawer_open")
                 physicalTap("打开侧边导航")
                 beginStage("drawer_close_settings_entrance")
                 physicalTap("设置")
                 waitForLabel("设置", textOnly = true)
+                // The drawer shortcut shares the destination title. Verify
+                // destination-only content before sending the actual Back event.
+                waitForLabel("运行服务", textOnly = true)
                 beginStage("settings_back_chat_entrance")
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 Thread.sleep(650)
                 waitForLabel("打开侧边导航", clickable = true)
                 waitForLabel("发送给 Codex")
+                completedDrawerRounds++
             }
             val history = (0 until 32).map { i ->
                 TimelineItem("motion-history-$i", "agentMessage", "滚动阅读记录 $i", "completed", turnId = "motion-turn-$i")
@@ -220,6 +234,7 @@ class UiMotionPerformanceInstrumentedTest {
         } finally {
             scenario.onActivity {
                 if (attached) it.window.removeOnFrameMetricsAvailableListener(listener)
+                afterPss = pssKib()
                 (it.application as CodexApplication).session.timeline.value = emptyList()
                 UiPreferences.setReducedMotion(originalMotion)
             }
@@ -238,7 +253,9 @@ class UiMotionPerformanceInstrumentedTest {
             frame.durationNs > (if (frame.deadlineNs > 0) frame.deadlineNs.toDouble() else budget)
         }
         val verySlow = values.count { it > 100_000_000L }
-        val report = JSONObject().put("scenario", "drawer_settings_back_4_rounds")
+        val report = JSONObject().put("scenario", if (transcriptOnly) "isolated_transcript" else "drawer_settings_back_4_rounds")
+            .put("completed_drawer_rounds", completedDrawerRounds)
+            .put("pss_before_kib", beforePss).put("pss_after_kib", afterPss)
             .put("refresh_hz", refreshRate.toDouble()).put("frames", values.size)
             .put("renderer_pipelines", JSONArray(rendererPipelines))
             .put("deadline_misses", missed).put("very_slow_frames", verySlow)
@@ -268,14 +285,19 @@ class UiMotionPerformanceInstrumentedTest {
         frames.groupBy({ frame ->
             stageStarts.lastOrNull { (timestamp, _) -> timestamp <= frame.intendedVsyncNs }?.second
                 ?: "startup"
-        }, FrameSample::durationNs)
-            .forEach { (stage, durations) ->
-                val ordered = durations.sorted()
-                stageReport.put(stage, JSONObject()
-                    .put("frames", ordered.size)
-                    .put("p95_ms", ordered[(kotlin.math.ceil(ordered.size * .95).toInt() - 1).coerceAtLeast(0)] / 1_000_000.0)
-                    .put("very_slow_frames", ordered.count { it > 100_000_000L }))
-            }
+        }).forEach { (stage, stageFrames) ->
+            val ordered = stageFrames.map(FrameSample::durationNs).sorted()
+            fun percentile(p: Double) = ordered[(kotlin.math.ceil(ordered.size * p).toInt() - 1).coerceAtLeast(0)] / 1_000_000.0
+            stageReport.put(stage, JSONObject()
+                .put("frames", ordered.size)
+                .put("p50_ms", percentile(.50))
+                .put("p95_ms", percentile(.95))
+                .put("p99_ms", percentile(.99))
+                .put("deadline_misses", stageFrames.count { frame ->
+                    frame.durationNs > (if (frame.deadlineNs > 0) frame.deadlineNs.toDouble() else budget)
+                })
+                .put("very_slow_frames", ordered.count { it > 100_000_000L }))
+        }
         report.put("navigation_stage_metrics", stageReport)
         val drawerRounds = JSONArray()
         for ((index, start) in drawerRoundStarts.withIndex()) {
@@ -297,7 +319,7 @@ class UiMotionPerformanceInstrumentedTest {
             report.put("failure_message", failure.message ?: failure.toString())
         }
         val folder = requireNotNull(instrumentation.targetContext.getExternalFilesDir(null))
-        File(folder, "ui-motion-performance.json").writeText(report.toString(2))
+        File(folder, if (transcriptOnly) "ui-motion-transcript.json" else "ui-motion-performance.json").writeText(report.toString(2))
         scenarioFailure?.let { throw it }
         for (stage in listOf("reply_scroll_drag", "reply_scroll_return")) {
             val measured = stageReport.optJSONObject(stage)

@@ -513,6 +513,21 @@ class UiNavigationInstrumentedTest {
         rule.onNodeWithTag("settings-search").assertDoesNotExist()
     }
 
+    @Test fun repeatedDrawerNavigationReturnsToChatAndDisposesClosedSurface() {
+        repeat(4) {
+            rule.onNodeWithContentDescription("打开侧边导航").performClick()
+            rule.onNodeWithTag("sidebar-thread-list").assertExists()
+            rule.onNodeWithTag("nav-settings").performClick()
+            rule.onNodeWithTag("work-route-settings").assertIsDisplayed()
+            rule.onNodeWithTag("settings-engine-overview").assertExists()
+            rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
+            pressSystemBack()
+            rule.onNodeWithTag("work-route-chat").assertIsDisplayed()
+            rule.onNodeWithTag("conversation-composer").assertIsDisplayed()
+            rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
+        }
+    }
+
     @Test fun sidebarKeepsChatAndWorkbenchAsOneNavigationPath() {
         rule.onNodeWithTag("conversation-composer").assertIsDisplayed()
         rule.onNodeWithTag("conversation-top-title").assertDoesNotExist()

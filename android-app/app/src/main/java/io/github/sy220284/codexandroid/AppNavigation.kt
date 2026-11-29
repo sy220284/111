@@ -1,6 +1,7 @@
 package io.github.sy220284.codexandroid
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -100,16 +101,26 @@ fun CodexShell(vm: CodexViewModel) {
     val coreSession by vm.bridge.connectedSession.collectAsStateWithLifecycle()
     val pendingCount by vm.bridge.prompts.collectProjection { it.size }
     val reduceMotion by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
+    // Keep the data owner warm, not an offscreen tree of interactive rows.
+    val drawerOwnsInput = drawer.isOpen || drawer.targetValue == DrawerValue.Open || drawer.isAnimationRunning
+    val directoryCanPublish = !drawer.isAnimationRunning && drawer.currentValue == drawer.targetValue
+    val normalDirectory = collectNormalSessionDirectory(vm, directoryCanPublish)
+    var requestedPage by remember { mutableStateOf<String?>(null) }
+    var requestedSheet by remember { mutableStateOf<String?>(null) }
+    @Suppress("DEPRECATION")
     fun openDrawer() {
+        requestedPage = null
+        requestedSheet = null
         focusManager.clearFocus()
         keyboard?.hide()
         scope.launch {
-            if (reduceMotion) drawer.snapTo(DrawerValue.Open) else drawer.open()
+            if (reduceMotion) drawer.snapTo(DrawerValue.Open) else drawer.animateTo(DrawerValue.Open, tween(CodexMotion.navigation))
         }
     }
+    @Suppress("DEPRECATION")
     fun closeDrawer() {
         scope.launch {
-            if (reduceMotion) drawer.snapTo(DrawerValue.Closed) else drawer.close()
+            if (reduceMotion) drawer.snapTo(DrawerValue.Closed) else drawer.animateTo(DrawerValue.Closed, tween(CodexMotion.navigation))
         }
     }
     val operationSnacks = remember { SnackbarHostState() }
@@ -132,16 +143,26 @@ fun CodexShell(vm: CodexViewModel) {
         firstThreadStarting, switching
     )
     var activeSheet by remember { mutableStateOf<String?>(null) }
-    var requestedSheet by remember { mutableStateOf<String?>(null) }
-    // A drawer exit and a full incoming page must not render concurrently.
-    var requestedPage by remember { mutableStateOf<String?>(null) }
+    // A destination is added to the return stack only when it becomes the actual page.
+    fun commitPage(destination: String) {
+        if (NavigationPolicy.canonicalRoute(savedRoute) != destination) {
+            backHistory = NavigationPolicy.commitPageHistory(backHistory, destination)
+            when (destination) {
+                "account" -> vm.refresh("account", "account/read")
+                "diagnostics" -> vm.refresh("diagnostics", "server/diagnostics")
+            }
+        }
+        savedRoute = destination
+    }
     fun openSheet(route: String) {
         focusManager.clearFocus()
         keyboard?.hide()
-        if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) {
+        if (drawerOwnsInput) {
             requestedSheet = route
             closeDrawer()
         } else {
+            requestedPage?.let { commitPage(it) }
+            requestedPage = null
             requestedSheet = null
             activeSheet = route
         }
@@ -197,23 +218,14 @@ fun CodexShell(vm: CodexViewModel) {
                 return@move
             }
         }
-        if ((requestedPage ?: selected) != destination) {
-            backHistory = (backHistory + destination).takeLast(18)
-            // Each specialized screen owns its initial read and refresh lifecycle.
-            // Only account and diagnostics delegate an entry refresh to the shell.
-            when (destination) {
-                "account" -> vm.refresh("account", "account/read")
-                "diagnostics" -> vm.refresh("diagnostics", "server/diagnostics")
-            }
-        }
         activeSheet = null
         requestedSheet = null
-        if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) {
+        if (drawerOwnsInput) {
             requestedPage = destination
             closeDrawer()
         } else {
             requestedPage = null
-            savedRoute = destination
+            commitPage(destination)
         }
         focusManager.clearFocus()
         keyboard?.hide()
@@ -267,16 +279,11 @@ fun CodexShell(vm: CodexViewModel) {
             move("settings")
         }
     }
-    val drawerOwnsInput = drawer.isOpen || drawer.targetValue == DrawerValue.Open
-    LaunchedEffect(requestedPage, drawerOwnsInput) {
-        if (!drawerOwnsInput) requestedPage?.let { route ->
-            savedRoute = route
+    LaunchedEffect(requestedPage, requestedSheet, drawerOwnsInput) {
+        if (!drawerOwnsInput) {
+            requestedPage?.let { commitPage(it) }
             requestedPage = null
-        }
-    }
-    LaunchedEffect(requestedSheet, drawerOwnsInput) {
-        if (!drawerOwnsInput) requestedSheet?.let { route ->
-            activeSheet = route
+            requestedSheet?.let { activeSheet = it }
             requestedSheet = null
         }
     }
@@ -297,8 +304,14 @@ fun CodexShell(vm: CodexViewModel) {
     // The homepage may open the drawer from any unclaimed horizontal swipe.
     // openDrawer clears focus and hides the IME; child controls retain priority.
     val canSwipeOpenDrawer = !drawerOwnsInput && selected == NavigationPolicy.startRoute
-    BackHandler(enabled = drawerOwnsInput || backHistory.size > 1) {
-        if (drawerOwnsInput) { pendingThreadAction = null; closeDrawer() } else goBack()
+    BackHandler(enabled = drawerOwnsInput || requestedPage != null || requestedSheet != null || backHistory.size > 1) {
+        if (drawerOwnsInput || requestedPage != null || requestedSheet != null) {
+            // Back during a pending transition cancels the uncommitted destination.
+            pendingThreadAction = null
+            requestedPage = null
+            requestedSheet = null
+            closeDrawer()
+        } else goBack()
     }
 
     Box(Modifier.fillMaxSize().background(Ink.canvas)) {
@@ -421,12 +434,13 @@ fun CodexShell(vm: CodexViewModel) {
                     drawerContainerColor = Ink.recessed,
                     drawerContentColor = Ink.parchment
                 ) {
-                    // Keep the first screen composed and its directory prepared while closed.
-                    // The offscreen drawer cannot receive focus or expose accessibility actions.
+                    // The sheet geometry stays mounted for native drag/animation.
+                    // The interactive subtree exists only while the drawer owns input;
+                    // its normal directory is prepared independently, including when closed.
                     Box(Modifier.fillMaxWidth().fillMaxHeight()
                         .focusProperties { onEnter = { if (!drawerOwnsInput) cancelFocusChange() } }
                         .focusGroup()) {
-                        Sidebar(Modifier.fillMaxHeight(), selected,
+                        if (drawerOwnsInput) Sidebar(Modifier.fillMaxHeight(), selected,
                     { id ->
                         if (id == "status") {
                             openSheet("status")
@@ -442,7 +456,7 @@ fun CodexShell(vm: CodexViewModel) {
                     sidebarState, pendingThreadAction?.let { target ->
                         pages.firstOrNull { it.id == target }?.title ?: "当前操作"
                     }, active = drawerOwnsInput,
-                        publishDirectory = !drawer.isAnimationRunning && drawer.currentValue == drawer.targetValue)
+                        publishDirectory = directoryCanPublish, normalDirectory = normalDirectory)
                     }
                 }
             }
@@ -514,7 +528,8 @@ private fun Sidebar(
     status: EngineStatus, approvals: Int, newThreadBlockReason: String?, onNewThread: () -> Unit,
     vm: CodexViewModel, onOpenThread: (String) -> Unit,
     sidebarState: SidebarUiState,
-    continuationLabel: String?, active: Boolean, publishDirectory: Boolean
+    continuationLabel: String?, active: Boolean, publishDirectory: Boolean,
+    normalDirectory: NormalSessionDirectory
 ) {
     val activeWorkspace by vm.activeWorkspace.collectAsStateWithLifecycle()
     val accountData by vm.data.collectEntries("limits")
@@ -588,7 +603,7 @@ private fun Sidebar(
             SidebarSessions(vm, onOpenThread,
                 modifier = Modifier.fillMaxSize(), uiState = sidebarState,
                 continuationLabel = continuationLabel, active = active,
-                publishDirectory = publishDirectory)
+                publishDirectory = publishDirectory, normalDirectory = normalDirectory)
         }
         HorizontalDivider(color = Ink.border.copy(alpha = .65f))
         Row(

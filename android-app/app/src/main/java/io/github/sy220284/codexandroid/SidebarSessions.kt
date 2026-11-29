@@ -50,7 +50,8 @@ internal class SidebarUiState(initialIndex: Int = 0, initialOffset: Int = 0) {
 internal fun SidebarSessions(
     vm: CodexViewModel, onOpenThread: (String) -> Unit,
     modifier: Modifier = Modifier, uiState: SidebarUiState? = null,
-    continuationLabel: String? = null, active: Boolean = true, publishDirectory: Boolean = true
+    continuationLabel: String? = null, active: Boolean = true, publishDirectory: Boolean = true,
+    normalDirectory: NormalSessionDirectory
 ) {
     val state = uiState ?: rememberSaveable(saver = SidebarUiState.Saver) { SidebarUiState() }
     val searchHistory by vm.sessions.recentSearches.state.collectAsStateWithLifecycle()
@@ -130,7 +131,10 @@ internal fun SidebarSessions(
     val directoryInput = SessionDirectoryInput(SessionDirectoryScope(session, accountRevision, section?.id,
         fullText, archived, query, state.projectOnly, workspace, remote), response, sectionRows,
         answerVersions, searchResult, pins)
-    val directory by collectSessionDirectory(vm, directoryInput, publishDirectory)
+    // Only an exact normal-scope match consumes the prewarmed directory.
+    // Search, archive, section and project filters retain their own existing query.
+    val directory by if (directoryInput.scope == normalDirectory.scope) normalDirectory.presentation
+        else collectSessionDirectory(vm, directoryInput, publishDirectory)
     val rows = if (directoryInput.available) directory?.getOrNull()?.rows.orEmpty() else emptyList()
     val visiblePins = if (directoryInput.available) directory?.getOrNull()?.pinned.orEmpty() else emptySet()
     var selection by remember { mutableStateOf(false) }
@@ -139,8 +143,8 @@ internal fun SidebarSessions(
     var rename by remember { mutableStateOf<JSONObject?>(null) }
     var name by rememberSaveable { mutableStateOf("") }
     var confirm by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
-    // Closing keeps the normal directory and its visible rows warm, but ends
-    // transient search, selection and modal ownership just as disposal used to.
+    // Transient search, selection and modal ownership end on close.
+    // The shell retains the normal data projection and saved list position.
     LaunchedEffect(active, session, accountRevision) {
         if (!active) {
             section = null
