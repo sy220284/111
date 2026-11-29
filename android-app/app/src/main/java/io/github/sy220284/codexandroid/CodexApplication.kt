@@ -27,10 +27,14 @@ class CodexApplication : Application(), ViewModelStoreOwner {
             workspacePrepared = true
         }
     }
+    private var dynamicToolHost: AndroidDynamicToolHost? = null
     private val holder = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         prepareWorkspace()
         ViewModelProvider(this, ViewModelProvider.AndroidViewModelFactory.getInstance(this))
-            .get(CodexViewModel::class.java).also { RuntimeSupervisor(this, it, foreground, runtimeScope) }
+            .get(CodexViewModel::class.java).also { vm ->
+                dynamicToolHost = AndroidDynamicToolHost(vm, runtimeScope)
+                RuntimeSupervisor(this, vm, foreground, runtimeScope)
+            }
     }
     val session: CodexViewModel get() = holder.value
     val pendingDeepLink = MutableStateFlow<String?>(null)
