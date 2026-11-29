@@ -89,6 +89,25 @@ class CodexInteractionComponentsInstrumentedTest {
 
     @get:Rule val rule = createComposeRule()
 
+    @Test fun modelPickerInitiallyLocatesTheSelectedModelWithoutChangingIt() {
+        val rows = (0 until 30).map { ComposerCatalogModel("p", "m$it", "Model $it") }
+        var changes = 0
+        rule.setContent {
+            CodexTheme {
+                Column(Modifier.width(280.dp)) {
+                    ComposerFlatModelPicker(rows, rows.last().key, listOf("", "high"), "high",
+                        canSelect = { true }, effortEnabled = true, reading = false, problem = null,
+                        onReload = {}, onSelect = { changes++ }, onEffort = { changes++ })
+                }
+            }
+        }
+        val selected = rule.onNodeWithTag("composer-model-" + rows.last().key)
+        rule.waitUntil(5000) { rule.onAllNodesWithTag("composer-model-" + rows.last().key).fetchSemanticsNodes().isNotEmpty() }
+        selected.assertIsDisplayed().assertIsSelected()
+        rule.onNodeWithTag("composer-effort-value").assertTextEquals("高")
+        rule.runOnIdle { assertEquals(0, changes) }
+    }
+
     @Test fun flatModelPickerScrollsIndependentlyAndCommitsActualEffort() {
         val rows = (0 until 24).map { ComposerCatalogModel("provider-" + it % 2, "m$it", "Model $it") }
         var selection by mutableStateOf(rows.first().key)
@@ -1343,6 +1362,24 @@ class CodexInteractionComponentsInstrumentedTest {
         }
         rule.onNodeWithText("复制纯文本").assertDoesNotExist()
         rule.onNodeWithTag("message-actions-copy-ui").assertExists()
+    }
+
+    @Test fun tableSelectionSurvivesAppendAndClearsAfterSelectedContentChanges() {
+        var source by mutableStateOf("| A | B |\n| --- | --- |\n| 原文 | 保留 |")
+        rule.setContent { CodexTheme { NativeMessageMarkdown(source) } }
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("message-table-select").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("message-table-select").performClick()
+        rule.onNodeWithTag("message-table-cell-1-1").performClick()
+        rule.onNodeWithTag("message-table-cell-1-1").performClick()
+        rule.onNodeWithText("已选单元格").assertIsDisplayed()
+        rule.runOnIdle { source += "\n| 新增 | 新值 |" }
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("message-table-cell-2-1").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("已选单元格").assertIsDisplayed()
+        rule.onNodeWithTag("message-table-copy").assertIsEnabled()
+        rule.runOnIdle { source = source.replace("保留", "更新") }
+        rule.waitUntil(10_000) { rule.onAllNodesWithText("更新", substring = false).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("message-table-cell-1-1").assertDoesNotExist()
+        rule.onNodeWithText("选取", substring = false).assertIsDisplayed()
     }
 
     @Test fun tableCopyRangeKeepsOnlySelectedCells() {

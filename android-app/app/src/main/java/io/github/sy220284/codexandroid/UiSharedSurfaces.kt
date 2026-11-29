@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
@@ -126,13 +127,13 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
         else null).orEmpty()
     val enabled = connected && ComposerOptionAccess.canChange(active != null, running, true,
         creating, switching, restarting, transfer) && (active == null || currentProvider != null)
-    var pending by remember(owner, account, session) { mutableStateOf<ComposerCatalogModel?>(null) }
-    var pendingEffort by remember(owner, account, session) { mutableStateOf("") }
+    var pending by remember(owner, account, session) { mutableStateOf<ComposerModelSelection?>(null) }
     var confirming by remember(owner, account, session) { mutableStateOf(false) }
-    val target = pending?.let { candidate -> rows.firstOrNull { it.key == candidate.key } }
+    val target = pending?.let { candidate -> rows.firstOrNull { it.key == candidate.model.key } }
     val shown = target ?: selected
     val efforts = if (shown == null) listOf("") else
         ComposerModelPolicy.sliderEfforts(catalogs[shown.provider].orEmpty(), shown.id)
+    val pendingEffort = pending?.effort.orEmpty()
     val effort = (if (target != null) pendingEffort else selectedEffort).takeIf { it in efforts }.orEmpty()
     fun canSelect(row: ComposerCatalogModel): Boolean =
         enabled && keys[row.provider] in data.keys &&
@@ -166,59 +167,6 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
                 applied.effort == pendingEffort) onDismiss()
         }
     }
-    val destination = target
-    if (confirming && destination != null && active != null) {
-        val providerName = records(providerData["providers"]).firstOrNull { it.optString("id") == destination.provider }
-            ?.optString("name")?.let(PresentationPolicy::providerName) ?: destination.provider
-        CodexConfirmDialog(title = "使用 ${destination.name} 继续对话？",
-            message = "将在 $providerName 下创建包含既有对话历史的新会话，后续请求可能将历史内容发送给该服务商。原会话和未发送草稿继续保留。",
-            confirmLabel = "切换并继续", confirmEnabled = canSelect(destination) && !running,
-            onConfirm = {
-                if (owns() && canSelect(destination) && !running) {
-                    val chosen = ComposerModelPolicy.choose(options.copy(mode = "default"), destination.provider,
-                        destination.id, catalogs[destination.provider].orEmpty())
-                    val next = ComposerModelPolicy.withEffort(chosen, effort)
-                    vm.conversationActions.fork(active, modelProvider = destination.provider, model = destination.id,
-                        composerOptions = next)
-                    onDismiss()
-                }
-            }, onDismiss = { confirming = false })
-        return
-    }
-    LaunchedEffect(pendingValid) { if (!pendingValid) confirming = false }
-    val failed = errors.isNotEmpty()
-    val reading = loading.isNotEmpty() || (connected && providerData["providers"] == null && !failed)
-    val content: @Composable ColumnScope.() -> Unit = {
-        ComposerFlatModelPicker(rows, shown?.key, efforts, effort,
-            canSelect = { canSelect(it) },
-            effortEnabled = shown != null && canSelect(shown),
-            reading = reading,
-            problem = when {
-                !connected -> "连接尚未恢复"
-                pending != null && !pendingValid -> "所选模型或档位已不可用，请重新选择"
-                failed -> "部分模型目录读取失败"
-                !reading && rows.isEmpty() -> "暂无可用模型"
-                else -> null
-            },
-            onReload = { reload() },
-            onSelect = { row ->
-                if (owns() && canSelect(row)) {
-                    if (row.key != shown?.key || !pendingValid && pending != null) {
-                        pending = row
-                        pendingEffort = if (row.key == selected?.key && selectedEffort in
-                            ComposerModelPolicy.sliderEfforts(catalogs[row.provider].orEmpty(), row.id)) selectedEffort else
-                            ComposerModelPolicy.choose(options, row.provider, row.id,
-                                catalogs[row.provider].orEmpty()).effort
-                    }
-                }
-            },
-            onEffort = { value ->
-                if (owns() && shown != null && canSelect(shown)) {
-                    pending = shown
-                    pendingEffort = value
-                }
-            })
-    }
     val viewport = rememberCodexViewport()
     val density = LocalDensity.current
     val ime = WindowInsets.ime.getBottom(density) > 0
@@ -228,6 +176,60 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
     var expanded by remember { mutableStateOf(anchored && !fits) }
     LaunchedEffect(fits) { if (anchored && !fits) expanded = true }
     val title = if (running) "下轮模型" else "切换模型"
+    val failed = errors.isNotEmpty()
+    val reading = loading.isNotEmpty() || (connected && providerData["providers"] == null && !failed)
+    val problem = when {
+        !connected -> "连接尚未恢复"
+        pending != null && !pendingValid -> "所选模型或档位已不可用，请重新选择"
+        failed -> "部分模型目录读取失败"
+        !reading && rows.isEmpty() -> "暂无可用模型"
+        else -> null
+    }
+    // Keep the list owner above the popup/full-screen/confirmation surfaces.
+    val listState = key(owner, account, session) { rememberModelListState(rows, selected?.key, reading, problem) }
+    val destination = target
+    val confirmable = pendingValid && destination != null && destination.provider != currentProvider && !running
+    LaunchedEffect(confirmable) { if (!confirmable) confirming = false }
+    if (confirming && confirmable && destination != null && active != null) {
+        val providerName = records(providerData["providers"]).firstOrNull { it.optString("id") == destination.provider }
+            ?.optString("name")?.let(PresentationPolicy::providerName) ?: destination.provider
+        CodexConfirmDialog(title = "使用 ${destination.name} 继续对话？",
+            message = "将在 $providerName 下创建包含既有对话历史的新会话，后续请求可能将历史内容发送给该服务商。原会话和未发送草稿继续保留。",
+            confirmLabel = "切换并继续", confirmEnabled = confirmable,
+            onConfirm = {
+                if (owns() && confirmable && !vm.running.value) {
+                    val chosen = ComposerModelPolicy.choose(options.copy(mode = "default"), destination.provider,
+                        destination.id, catalogs[destination.provider].orEmpty())
+                    val next = ComposerModelPolicy.withEffort(chosen, pendingEffort)
+                    vm.conversationActions.fork(active, modelProvider = destination.provider, model = destination.id,
+                        composerOptions = next)
+                    onDismiss()
+                }
+            }, onDismiss = { confirming = false })
+        return
+    }
+     val content: @Composable ColumnScope.() -> Unit = {
+        ComposerFlatModelPicker(rows, shown?.key, efforts, effort,
+            canSelect = { canSelect(it) },
+            effortEnabled = shown != null && canSelect(shown),
+            reading = reading,
+            problem = problem,
+            listState = listState, expandedList = expanded,
+            onReload = { reload() },
+            onSelect = { row ->
+                if (owns() && canSelect(row)) {
+                    if (row.key != shown?.key || !pendingValid && pending != null) {
+                        pending = ComposerModelPolicy.preview(options, row, selected, selectedEffort,
+                            catalogs[row.provider].orEmpty())
+                    }
+                }
+            },
+            onEffort = { value ->
+                if (owns() && shown != null && canSelect(shown)) {
+                    pending = ComposerModelSelection(shown, value)
+                }
+            })
+    }
     if (anchored && !expanded && fits) CodexFloatingMenu(title, onDismiss, wide = true, scrollContent = false,
         headerAction = {
             CodexTextAction(onClick = { finish() }, enabled = pending == null || pendingValid) {
@@ -247,17 +249,12 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
     }
 }
 
-/** The list alone scrolls; header and effort controls keep their own measured space. */
 @Composable
-internal fun ColumnScope.ComposerFlatModelPicker(
-    rows: List<ComposerCatalogModel>, selectedKey: String?, efforts: List<String>, effort: String,
-    canSelect: (ComposerCatalogModel) -> Boolean, effortEnabled: Boolean,
-    reading: Boolean, problem: String?, onReload: () -> Unit,
-    onSelect: (ComposerCatalogModel) -> Unit, onEffort: (String) -> Unit
-) {
+private fun rememberModelListState(rows: List<ComposerCatalogModel>, selectedKey: String?,
+    reading: Boolean, problem: String?): LazyListState {
     val listState = rememberLazyListState()
     var located by remember { mutableStateOf(false) }
-    val initialIndex = rows.indexOfFirst { it.key == selectedKey }
+    val initialIndex = remember(rows, selectedKey) { rows.indexOfFirst { it.key == selectedKey } }
     LaunchedEffect(initialIndex, reading, problem) {
         if (!located && initialIndex >= 0) {
             if (!listState.isScrollInProgress && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
@@ -265,7 +262,21 @@ internal fun ColumnScope.ComposerFlatModelPicker(
             located = true
         }
     }
-    LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 264.dp)
+    return listState
+}
+
+/** The list alone scrolls; header and effort controls keep their own measured space. */
+@Composable
+internal fun ColumnScope.ComposerFlatModelPicker(
+    rows: List<ComposerCatalogModel>, selectedKey: String?, efforts: List<String>, effort: String,
+    canSelect: (ComposerCatalogModel) -> Boolean, effortEnabled: Boolean,
+    reading: Boolean, problem: String?, onReload: () -> Unit,
+    onSelect: (ComposerCatalogModel) -> Unit, onEffort: (String) -> Unit,
+    listState: LazyListState = rememberModelListState(rows, selectedKey, reading, problem),
+    expandedList: Boolean = false
+) {
+    LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = expandedList)
+        .then(if (expandedList) Modifier else Modifier.heightIn(max = 264.dp))
         .selectableGroup().testTag("composer-model-list"), state = listState) {
         if (reading) item(key = "reading") { AtlasOperationProgress("正在读取模型") }
         if (problem != null) item(key = "problem") {

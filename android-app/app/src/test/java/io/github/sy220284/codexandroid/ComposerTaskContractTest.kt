@@ -9,6 +9,21 @@ class ComposerTaskContractTest {
     private val catalog = listOf(JSONObject().put("id", "test").put("defaultReasoningEffort", "medium")
         .put("supportedReasoningEfforts", JSONArray().put(JSONObject().put("reasoningEffort", "high"))))
 
+    @Test fun modelPreviewDoesNotWriteOptionsAndPreservesInheritedOrRememberedEffort() {
+        val current = ComposerCatalogModel("p", "test", "当前模型")
+        val other = ComposerCatalogModel("q", "test", "另一模型")
+        val original = ComposerTaskOptions(modelEfforts = mapOf("q/test" to "high"))
+        val same = ComposerModelPolicy.preview(original, current, current, "high", catalog)
+        assertEquals(ComposerModelSelection(current, "high"), same)
+        val choice = ComposerModelPolicy.preview(original, other, current, "high", catalog)
+        assertEquals(ComposerModelSelection(other, "high"), choice)
+        assertEquals("", original.model)
+        assertEquals("", original.effort)
+        val unavailable = ComposerModelPolicy.preview(original, other, current, "high",
+            listOf(JSONObject().put("id", "test")))
+        assertEquals("", unavailable.effort)
+    }
+
     @Test fun explicitEffortUsesCorrectNativeFields() {
         assertEquals("high", TurnRequestContract.build("t", "执行", "test", "default", catalog,
             effort = "high").getString("effort"))

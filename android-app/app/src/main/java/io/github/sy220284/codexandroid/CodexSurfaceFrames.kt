@@ -128,7 +128,7 @@ internal fun CodexPopupMenu(expanded: Boolean, onDismissRequest: () -> Unit,
         ) {
             // DropdownMenu internally requests intrinsic dimensions, which is
             // incompatible with search fields and subcomposed controls.
-            Surface(modifier = modifier.workEntrance(WorkMotion.Menu), shape = RoundedCornerShape(20.dp),
+            Surface(modifier = modifier.workEntrance(WorkMotion.Menu), shape = RoundedCornerShape(24.dp),
                 color = Ink.elevated, contentColor = Ink.parchment, shadowElevation = 8.dp,
                 border = BorderStroke(1.dp, Ink.border.copy(alpha = .75f))) {
                 val body = if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier

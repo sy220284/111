@@ -392,7 +392,8 @@ private fun rememberTableInteraction(block: MessageBlock): TableInteraction {
     val state = remember(block) {
         // Pure append preserves cell coordinates; other edits invalidate the
         // selection rather than allowing a different rectangle to be copied.
-        if (previous != null && previous.rows.size <= block.rows.size &&
+        if (!owner.interaction.selecting && owner.interaction.columnPage == 0) owner.interaction
+        else if (previous != null && previous.rows.size <= block.rows.size &&
             previous.rows.indices.all { previous.rows[it] == block.rows[it] })
             owner.interaction else TableInteraction()
     }

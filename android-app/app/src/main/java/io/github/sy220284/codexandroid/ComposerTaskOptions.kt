@@ -35,7 +35,17 @@ internal data class ComposerCatalogModel(val provider: String, val id: String, v
     val key: String get() = "${provider.length}:$provider$id"
 }
 
+internal data class ComposerModelSelection(val model: ComposerCatalogModel, val effort: String)
+
 internal object ComposerModelPolicy {
+    /** Preview is presentation-only. Preserve the current effective/inherited
+     * effort when reselecting it; switching restores a supported saved effort. */
+    fun preview(options: ComposerTaskOptions, row: ComposerCatalogModel,
+        selected: ComposerCatalogModel?, selectedEffort: String,
+        catalog: List<JSONObject>): ComposerModelSelection =
+        ComposerModelSelection(row, if (row.key == selected?.key && selectedEffort in sliderEfforts(catalog, row.id))
+            selectedEffort else choose(options, row.provider, row.id, catalog).effort)
+
     /** Only live catalog records are selectable. Slugs are scoped to their provider. */
     fun catalogRows(catalogs: Map<String, List<JSONObject>>): List<ComposerCatalogModel> {
         val rows = catalogs.flatMap { (provider, models) ->
