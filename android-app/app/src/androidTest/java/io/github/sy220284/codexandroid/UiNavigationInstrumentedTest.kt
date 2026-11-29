@@ -1163,6 +1163,10 @@ class UiNavigationInstrumentedTest {
             }
             rule.waitUntil(10_000L) { rule.onNodeWithText("动画流式正文").isDisplayed() }
             val viewport = rule.onNodeWithTag("conversation-timeline", useUnmergedTree = true)
+            rule.waitForIdle()
+            fun position(): Float = viewport.fetchSemanticsNode().config[
+                androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+            val endPosition = position()
             // Start one viewport from the actual tail. The previous index 12
             // exercised the far-jump branch, so it never tested return animation.
             viewport.performTouchInput { swipeDown(startY = centerY - height * .25f,
@@ -1170,16 +1174,16 @@ class UiNavigationInstrumentedTest {
             rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
             // Verify actual movement before the return reaches the end. A
             // direct jump or a command that has not started cannot satisfy this.
-            fun position(): Float = viewport.fetchSemanticsNode().config[
-                androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+            rule.waitForIdle()
             val start = position()
+            assertTrue("触控后未离开末尾", start < endPosition)
             rule.mainClock.autoAdvance = false
             rule.onNodeWithTag("timeline-return-latest").performClick()
             var moving = false
             repeat(10) {
                 if (!moving) {
                     rule.mainClock.advanceTimeByFrame()
-                    moving = position() > start && !rule.onNodeWithText("动画流式正文").isDisplayed()
+                    moving = position().let { it > start && it < endPosition }
                 }
             }
             assertTrue("未实际进入返回动画中间帧", moving)
