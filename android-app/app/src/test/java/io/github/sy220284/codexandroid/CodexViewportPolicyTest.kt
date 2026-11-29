@@ -58,6 +58,16 @@ class CodexViewportPolicyTest {
         assertEquals(360f, CodexViewportPolicy.nestedReaderHeight(915f), 0f)
     }
 
+    @Test fun composerVoiceOnlyOccupiesTheEmptyIdleEditor() {
+        assertTrue(CodexViewportPolicy.composerVoiceVisible(true, true, false, false, false, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(false, true, false, false, false, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(true, false, true, false, false, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(true, true, true, false, false, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(true, true, false, true, false, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(true, true, false, false, true, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(true, true, false, false, false, true))
+    }
+
     @Test fun composerUsesOneIdleLineAndTwoEditingLines() {
         assertEquals(1, CodexViewportPolicy.composerInputLines(false, false))
         assertEquals(2, CodexViewportPolicy.composerInputLines(true, false))

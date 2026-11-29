@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -22,6 +23,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -464,9 +466,13 @@ private fun MessageTable(block: MessageBlock, measured: ReplyContentReading.Node
                         Modifier.onGloballyPositioned { measured.rowPosition(index, it) } else Modifier
                     Row(Modifier.background(if (index == 0) Ink.recessed else Ink.canvas).then(rowPosition)) {
                         for (column in firstColumn until endColumn) {
+                            val isSelected = selecting && selected(index, column)
                             val cell = Modifier.width(cellWidth).then(if (selecting)
-                                Modifier.background(if (selected(index, column)) Ink.border else
+                                Modifier.background(if (isSelected) Ink.copper.copy(alpha = .09f) else
                                     if (index == 0) Ink.recessed else Ink.canvas)
+                                    .then(if (isSelected) Modifier.border(1.dp, Ink.copper) else Modifier)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { this.selected = isSelected }
                                     .clickable(role = androidx.compose.ui.semantics.Role.Button,
                                         onClickLabel = "选择第 ${index + 1} 行第 ${column + 1} 列") {
                                         if (interaction.first == null || interaction.last != null) {

@@ -41,10 +41,14 @@ internal fun ComposerQueueAction(visible: Boolean, enabled: Boolean, onQueue: ()
             verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = CircleShape, color = Ink.panel,
                 border = BorderStroke(1.dp, Ink.controlBorder)) {
-                CodexIconAction(onClick = onQueue, enabled = visible && enabled,
-                    modifier = Modifier.size(48.dp).testTag("composer-send-queue")) {
-                    CodexIcon(CodexGlyph.ViewList, "排队发送，当前任务结束后执行",
-                        Modifier.size(22.dp), tint = if (enabled) Ink.parchment else Ink.muted)
+                CodexTextAction(onClick = onQueue, enabled = visible && enabled,
+                    modifier = Modifier.testTag("composer-send-queue")
+                        .semantics { contentDescription = "排队发送，当前任务结束后执行" },
+                    contentPadding = PaddingValues(horizontal = 12.dp)) {
+                    CodexIcon(CodexGlyph.ViewList, null, Modifier.size(18.dp),
+                        tint = if (enabled) Ink.parchment else Ink.muted)
+                    Spacer(Modifier.width(6.dp))
+                    Text("排队发送", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

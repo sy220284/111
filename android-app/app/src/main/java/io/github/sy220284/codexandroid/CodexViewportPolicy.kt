@@ -38,6 +38,10 @@ internal object CodexViewportPolicy {
     fun nestedReaderHeight(height: Float): Float = minOf(360f, height * .5f)
 
     /** Empty and unfocused is one line; editing or a retained draft is two lines. */
+    fun composerVoiceVisible(supported: Boolean, emptyText: Boolean, hasInput: Boolean,
+        running: Boolean, stopping: Boolean, sending: Boolean): Boolean =
+        supported && emptyText && !hasInput && !running && !stopping && !sending
+
     fun composerInputLines(focused: Boolean, hasDraft: Boolean): Int =
         if (focused || hasDraft) 2 else 1
 

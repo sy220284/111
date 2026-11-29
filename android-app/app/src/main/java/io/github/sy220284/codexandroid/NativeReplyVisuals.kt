@@ -27,7 +27,7 @@ internal fun ReplyDataChart(block: MessageBlock) {
     val palette = listOf(Ink.copper, Ink.jade, Ink.red, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary)
     var selected by remember(block.source) { mutableIntStateOf(-1) }
     val lineColor = Ink.copper
-    val axisColor = Ink.border
+    val axisColor = Ink.controlBorder
     if (block.kind == "pie") {
         val total = values.sum()
         Canvas(Modifier.fillMaxWidth().height(180.dp)) {
@@ -85,7 +85,7 @@ internal fun ReplyBranchGraph(rows: List<List<String>>, source: String) {
     val nodeHeight = 70.dp
     val horizontalGap = 44.dp
     val verticalGap = 52.dp
-    val border = Ink.border
+    val border = Ink.controlBorder
     val edgeColor = Ink.copper
     var selected by remember(rows) { mutableStateOf<String?>(null) }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {

@@ -404,6 +404,23 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
             if (voiceOpen && realtimeVoice != null && thread != null) {
                 RealtimeVoiceSheet(vm, thread, realtimeVoice) { voiceOpen = false }
             }
+            val voiceAvailable = vm.composerContent.canRecognizeSpeech()
+            val voiceEnabled = !switching && !transferBusy && !attachmentBusy && !documentBusy
+            val beginVoice: () -> Unit = {
+                keyboard?.hide()
+                vm.composerContent.beginVoice(draftOwner, selectedWorkspace)?.let { intent ->
+                    try { voicePicker.launch(intent) }
+                    catch (failure: Exception) {
+                        vm.composerContent.finishVoice(null)
+                        vm.composerContent.pickerFailure(failure)
+                    }
+                }
+                Unit
+            }
+            val voiceInMenu = voiceAvailable && !CodexViewportPolicy.composerVoiceVisible(
+                voiceAvailable, draft.isEmpty(), snapshot.hasInput, busy, stopping, sending)
+            val voiceAction = CodexSheetAction("语音输入", CodexGlyph.Microphone, beginVoice,
+                enabled = voiceEnabled && !sending && !stopping, testTag = "composer-add-voice")
             ConversationComposer(
                 draft = draft, shortcuts = tools,
                 onDraftChange = { vm.editComposerText(draftOwner, it) },
@@ -415,17 +432,8 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
                 onStop = stopCurrentTurn,
                 onSend = { vm.submitComposerDraft(snapshot, "steer", thread, activeTurn, busy, draftOwner) },
                 hasInput = snapshot.hasInput,
-                onVoice = if (vm.composerContent.canRecognizeSpeech()) ({
-                    keyboard?.hide()
-                    vm.composerContent.beginVoice(draftOwner, selectedWorkspace)?.let { intent ->
-                        try { voicePicker.launch(intent) }
-                        catch (failure: Exception) {
-                            vm.composerContent.finishVoice(null)
-                            vm.composerContent.pickerFailure(failure)
-                        }
-                    }
-                }) else null,
-                voiceEnabled = !switching && !transferBusy && !attachmentBusy && !documentBusy,
+                onVoice = if (voiceAvailable) beginVoice else null,
+                voiceEnabled = voiceEnabled,
                 imageImporting = attachmentBusy || documentBusy,
                 onAddContent = { composerMenu = "add" },
                 compactControls = compactWorkArea,
@@ -467,15 +475,17 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
                 },
                 addMenu = {
                     if (composerMenu == "add" && remote != null) CodexFloatingActionMenu(title = "远端任务",
-                        onDismiss = { closeComposerMenu("add") }, actions = listOf(
-                            CodexSheetAction("查看远端文件", CodexGlyph.Project, { navigate("files") },
-                                description = "由远端智能体读取；手机附件不会自动上传"),
-                            CodexSheetAction("远端命令", CodexGlyph.Terminal, { navigate("terminal") }),
-                            CodexSheetAction("工具与扩展", CodexGlyph.Hub, { composerMenu = "capabilities" })
-                        ))
+                        onDismiss = { closeComposerMenu("add") }, actions = buildList {
+                            if (voiceInMenu) add(voiceAction)
+                            add(CodexSheetAction("查看远端文件", CodexGlyph.Project, { navigate("files") },
+                                description = "由远端智能体读取；手机附件不会自动上传"))
+                            add(CodexSheetAction("远端命令", CodexGlyph.Terminal, { navigate("terminal") }))
+                            add(CodexSheetAction("工具与扩展", CodexGlyph.Hub, { composerMenu = "capabilities" }))
+                        })
                     if (composerMenu == "add" && remote == null) CodexFloatingActionMenu(title = "添加内容",
                         showDescriptions = false, onDismiss = { closeComposerMenu("add") },
                         actions = buildList {
+                            if (voiceInMenu) add(voiceAction)
                             add(CodexSheetAction("媒体附件", CodexGlyph.Photo, onClick = {
                                 if (vm.beginImageSelection(draftOwner)) {
                                     try { mediaPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "audio/*", "video/mp4", "application/ogg")) }
@@ -486,7 +496,7 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
                                 }
                             }, enabled = attachedImages.size < LocalImageAttachments.MAX_FILES,
                                 description = "图片、音频、MP4 视频统一添加；按模型能力处理", testTag = "composer-add-media"))
-                            add(CodexSheetAction("共享屏幕", CodexGlyph.Photo, onClick = {
+                            add(CodexSheetAction("共享屏幕", CodexGlyph.Computer, onClick = {
                                 if (sharing.token == null) vm.composerContent.beginScreenShare(draftOwner)?.let { request ->
                                     try { screenConsent.launch(request) }
                                     catch (failure: Exception) {

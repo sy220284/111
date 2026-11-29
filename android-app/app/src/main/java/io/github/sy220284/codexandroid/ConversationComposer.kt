@@ -17,7 +17,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -73,7 +75,7 @@ internal fun ConversationComposer(
     var inputFocused by remember { mutableStateOf(false) }
     val inputLines = CodexViewportPolicy.composerInputLines(inputFocused, draft.isNotEmpty())
     val outline by animateColorAsState(
-        targetValue = if (inputFocused) Ink.parchment.copy(alpha = .36f) else Ink.controlBorder,
+        targetValue = if (inputFocused) Ink.copper else Ink.controlBorder,
         animationSpec = tween(CodexMotion.duration(CodexMotion.selection, reduceMotion)),
         label = "composer-outline")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -107,7 +109,25 @@ internal fun ConversationComposer(
             attachmentContent?.invoke()
             val showStop = stopping || running
             val guideVisible = running && hasInput && !stopping
-            ComposerPrimaryLayout(Modifier.fillMaxWidth().testTag("composer-primary-actions")) {
+            val voiceVisible = CodexViewportPolicy.composerVoiceVisible(onVoice != null, draft.isEmpty(), hasInput, running, stopping, sending)
+            val textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.parchment)
+            val textMeasurer = rememberTextMeasurer(cacheSize = 0)
+            val fontScale = codexEffectiveFontScale()
+            // Measure against the editor without the expand action. Measuring the
+            // reflowed result instead could repeatedly add and remove that action.
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val baseActions = 2 + (if (voiceVisible) 1 else 0) + (if (guideVisible) 1 else 0)
+                val editorWidth = with(LocalDensity.current) {
+                    val available = maxWidth.roundToPx()
+                    if (CodexViewportPolicy.composerInline(maxWidth.value, baseActions, fontScale))
+                        (available - baseActions * CodexViewportPolicy.actionTarget.dp.roundToPx()).coerceAtLeast(1)
+                    else available.coerceAtLeast(1)
+                }
+                val showExpand = remember(draft, editorWidth, textStyle, textMeasurer) {
+                    draft.isNotEmpty() && textMeasurer.measure(draft, style = textStyle, maxLines = 2,
+                        constraints = Constraints(maxWidth = editorWidth)).hasVisualOverflow
+                }
+                ComposerPrimaryLayout(Modifier.fillMaxWidth().testTag("composer-primary-actions")) {
                 Box {
                     CodexIconAction(onClick = onAddContent, enabled = !imageImporting,
                         modifier = Modifier.size(48.dp).testTag("composer-plus")) {
@@ -125,7 +145,7 @@ internal fun ConversationComposer(
                         .semantics { contentDescription = "输入任务指令" },
                     minLines = inputLines,
                     maxLines = 2,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.parchment),
+                    textStyle = textStyle,
                     cursorBrush = SolidColor(Ink.copper),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     decorationBox = { inner ->
@@ -142,12 +162,12 @@ internal fun ConversationComposer(
                         }
                     }
                 )
-                if (draft.isNotEmpty()) {
+                if (showExpand) {
                     CodexIconAction(onClick = { expandedEditor = true }, modifier = Modifier.size(48.dp).testTag("composer-expand")) {
                         CodexIcon(CodexGlyph.OpenInFull, "展开编辑指令")
                     }
                 }
-                if (onVoice != null) {
+                if (voiceVisible && onVoice != null) {
                     CodexIconAction(onClick = onVoice, enabled = voiceEnabled && !sending && !stopping,
                         modifier = Modifier.size(48.dp).testTag("composer-voice")) {
                         CodexIcon(CodexGlyph.Microphone, "语音输入", modifier = Modifier.size(22.dp), tint = Ink.muted)
@@ -161,7 +181,11 @@ internal fun ConversationComposer(
                             .explainDisabled(!canSend || sending, sendBlockReason.ifBlank { "正在提交指令" })
                             .semantics { contentDescription = if (sending) "正在提交指令" else "引导当前任务" }) {
                         if (sending) CodexActivityIndicator(Modifier.size(21.dp), strokeWidth = 2.dp, color = Ink.muted)
-                        else CodexIcon(CodexGlyph.ArrowUpward, null, modifier = Modifier.size(22.dp), tint = Ink.parchment)
+                        else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CodexIcon(CodexGlyph.ArrowUpward, null, modifier = Modifier.size(16.dp), tint = Ink.parchment)
+                            Text("引导", style = MaterialTheme.typography.labelSmall,
+                                color = if (canSend) Ink.parchment else Ink.muted, maxLines = 1)
+                        }
                     }
                 }
                 val waiting = if (showStop) stopping else sending
@@ -208,6 +232,7 @@ internal fun ConversationComposer(
                             }
                         }
                     }
+                }
                 }
             }
         }

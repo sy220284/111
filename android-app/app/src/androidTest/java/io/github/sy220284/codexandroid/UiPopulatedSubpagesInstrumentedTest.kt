@@ -668,7 +668,10 @@ class UiPopulatedSubpagesInstrumentedTest {
                 }
             }
         }
-        val tags = listOf("composer-input", "composer-plus", "composer-expand", "composer-voice", "composer-send", "composer-stop")
+        rule.onNodeWithTag("composer-expand").assertDoesNotExist()
+        rule.onNodeWithTag("composer-voice").assertDoesNotExist()
+        rule.onNodeWithText("引导").assertIsDisplayed()
+        val tags = listOf("composer-input", "composer-plus", "composer-send", "composer-stop")
         val bounds = tags.map { rule.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
         assertTrue(bounds.first().width + 2 >= with(rule.density) { 120.dp.toPx() })
         for (i in bounds.indices) for (j in i + 1 until bounds.size) {
@@ -676,8 +679,10 @@ class UiPopulatedSubpagesInstrumentedTest {
             assertTrue("Overlapping composer controls", minOf(a.right, b.right) - maxOf(a.left, b.left) <= 2f ||
                 minOf(a.bottom, b.bottom) - maxOf(a.top, b.top) <= 2f)
         }
-        rule.onNodeWithTag("composer-expand").performClick()
-        rule.onNodeWithTag("composer-expanded-input").assertTextContains("需要检查")
+        val longDraft = (1..6).joinToString("\n") { "需要检查 $it" }
+        rule.runOnIdle { draft = longDraft }
+        rule.onNodeWithTag("composer-expand").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("composer-expanded-input").assertTextContains(longDraft)
     }
 
     @Test fun conversationApprovalSheetRendersActualCommandAndDecision() {

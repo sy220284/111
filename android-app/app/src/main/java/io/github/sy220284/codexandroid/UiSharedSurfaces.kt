@@ -186,7 +186,7 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
         else -> null
     }
     // Keep the list owner above the popup/full-screen/confirmation surfaces.
-    val listState = key(owner, account, session) { rememberModelListState(rows, selected?.key, reading, problem) }
+    val listState = key(owner, account, session) { rememberModelListState(rows, selected?.key) }
     val destination = target
     val confirmable = pendingValid && destination != null && destination.provider != currentProvider && !running
     LaunchedEffect(confirmable) { if (!confirmable) confirming = false }
@@ -233,7 +233,7 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
     if (anchored && !expanded && fits) CodexFloatingMenu(title, onDismiss, wide = true, scrollContent = false,
         headerAction = {
             CodexTextAction(onClick = { finish() }, enabled = pending == null || pendingValid) {
-                Text("完成", color = Ink.coral)
+                Text("完成", color = if (pending == null || pendingValid) Ink.coral else Ink.muted)
             }
         }, content = content)
     else CodexOverlayFrame(onDismissRequest = onDismiss, fullScreen = expanded,
@@ -242,7 +242,7 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
             .padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                CodexTextAction(onClick = { finish() }, enabled = pending == null || pendingValid) { Text("完成", color = Ink.coral) }
+                CodexTextAction(onClick = { finish() }, enabled = pending == null || pendingValid) { Text("完成", color = if (pending == null || pendingValid) Ink.coral else Ink.muted) }
             }
             content()
         }
@@ -250,15 +250,14 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
 }
 
 @Composable
-private fun rememberModelListState(rows: List<ComposerCatalogModel>, selectedKey: String?,
-    reading: Boolean, problem: String?): LazyListState {
+private fun rememberModelListState(rows: List<ComposerCatalogModel>, selectedKey: String?): LazyListState {
     val listState = rememberLazyListState()
     var located by remember { mutableStateOf(false) }
     val initialIndex = remember(rows, selectedKey) { rows.indexOfFirst { it.key == selectedKey } }
-    LaunchedEffect(initialIndex, reading, problem) {
+    LaunchedEffect(initialIndex) {
         if (!located && initialIndex >= 0) {
             if (!listState.isScrollInProgress && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
-                listState.scrollToItem(initialIndex + (if (reading) 1 else 0) + (if (problem != null) 1 else 0))
+                listState.scrollToItem(initialIndex)
             located = true
         }
     }
@@ -272,16 +271,17 @@ internal fun ColumnScope.ComposerFlatModelPicker(
     canSelect: (ComposerCatalogModel) -> Boolean, effortEnabled: Boolean,
     reading: Boolean, problem: String?, onReload: () -> Unit,
     onSelect: (ComposerCatalogModel) -> Unit, onEffort: (String) -> Unit,
-    listState: LazyListState = rememberModelListState(rows, selectedKey, reading, problem),
+    listState: LazyListState = rememberModelListState(rows, selectedKey),
     expandedList: Boolean = false
 ) {
+    if (problem != null) {
+        CodexNotice(problem, NoticeTone.Warning, actionLabel = "重试", onAction = onReload)
+    } else if (reading) {
+        AtlasOperationProgress("正在读取模型")
+    }
     LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = expandedList)
         .then(if (expandedList) Modifier else Modifier.heightIn(max = 264.dp))
         .selectableGroup().testTag("composer-model-list"), state = listState) {
-        if (reading) item(key = "reading") { AtlasOperationProgress("正在读取模型") }
-        if (problem != null) item(key = "problem") {
-            CodexNotice(problem, NoticeTone.Warning, actionLabel = "重试", onAction = onReload)
-        }
         items(rows, key = { it.key }, contentType = { "model" }) { row ->
             CodexFloatingMenuRow(row.name, onClick = { onSelect(row) },
                 selected = row.key == selectedKey, enabled = canSelect(row), selectedColor = Ink.coral,
@@ -294,7 +294,11 @@ internal fun ColumnScope.ComposerFlatModelPicker(
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).testTag("composer-effort")) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("思考强度", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            Text(ComposerModelPolicy.sliderLabel(efforts[preview]), color = if (effortEnabled) Ink.coral else Ink.muted,
+            Text(when {
+                selectedKey == null -> "未选择模型"
+                efforts.size < 2 -> "默认 · 固定"
+                else -> ComposerModelPolicy.sliderLabel(efforts[preview])
+            }, color = if (effortEnabled && efforts.size >= 2) Ink.coral else Ink.muted,
                 style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("composer-effort-value"))
         }
         if (efforts.size >= 2) {
