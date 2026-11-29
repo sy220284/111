@@ -129,8 +129,9 @@ class AndroidDynamicToolExecutorTest {
         assertTrue(calls.first { it.first == "thread/resume" }.second.getBoolean("excludeTurns"))
         val turn = calls.first { it.first == "turn/start" }.second
         assertEquals("workspaceWrite", turn.getJSONObject("sandboxPolicy").getString("type"))
-        assertEquals("Review the authentication flow",
-            turn.getJSONObject("toolOutput").getString("output"))
+        val delegated = turn.getJSONObject("toolOutput").getString("output")
+        assertTrue(delegated.contains("<source_thread_id>parent</source_thread_id>"))
+        assertTrue(delegated.contains("<input>Review the authentication flow</input>"))
     }
 
     @Test fun sendsTaskToAnotherThreadAndPreservesItsExecutionContext() = runBlocking {
