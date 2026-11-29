@@ -300,6 +300,7 @@ class RuntimeOwnershipInstrumentedTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val sentinel = java.io.File.createTempFile("isolation-probe-", ".txt", app.filesDir)
         sentinel.writeText("private-sentinel")
+        val delegated = java.io.File.createTempFile("isolation-delegated-", ".txt", app.filesDir)
         val connected = java.util.concurrent.CountDownLatch(1)
         val received = java.util.concurrent.CountDownLatch(1)
         val remote = java.util.concurrent.atomic.AtomicReference<android.os.Messenger>()
@@ -332,20 +333,42 @@ class RuntimeOwnershipInstrumentedTest {
                 assertTrue("无法启动独立 UID 测试服务", bound)
                 assertTrue("独立 UID 测试服务未连接", connected.await(15, java.util.concurrent.TimeUnit.SECONDS))
                 android.os.ParcelFileDescriptor.open(sentinel, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                    val request = android.os.Message.obtain(null, 1)
-                    request.replyTo = callback
-                    request.data = android.os.Bundle().apply {
-                        putString("sentinel", sentinel.absolutePath)
-                        putInt("port", server.localPort)
-                        putParcelable("fd", fd)
+                    android.os.ParcelFileDescriptor.open(delegated, android.os.ParcelFileDescriptor.MODE_WRITE_ONLY).use { output ->
+                        val request = android.os.Message.obtain(null, 1)
+                        request.replyTo = callback
+                        request.data = android.os.Bundle().apply {
+                            putString("sentinel", sentinel.absolutePath)
+                            putInt("port", server.localPort)
+                            putParcelable("fd", fd)
+                            putParcelable("outputFd", output)
+                        }
+                        requireNotNull(remote.get()).send(request)
+                        assertTrue("隔离能力测试未返回", received.await(20, java.util.concurrent.TimeUnit.SECONDS))
                     }
-                    requireNotNull(remote.get()).send(request)
-                    assertTrue("隔离能力测试未返回", received.await(15, java.util.concurrent.TimeUnit.SECONDS))
                 }
                 val evidence = requireNotNull(result.get())
                 android.util.Log.i("CodexIsolationProbe",
                     "uid=${evidence.getInt("uid")} appUid=${android.os.Process.myUid()} privateRead=${evidence.getBoolean("privateRead")} privateWrite=${evidence.getBoolean("privateWrite")} networkConnected=${evidence.getBoolean("networkConnected")} fd=${evidence.getString("descriptor")} shell=${evidence.getString("shell")}")
                 assertTrue("执行者必须使用独立 UID", evidence.getInt("uid") != android.os.Process.myUid())
+                org.junit.Assert.assertEquals("Binder 必须保留真实调用方 UID",
+                    android.os.Process.myUid(), evidence.getInt("callerUid"))
+                assertTrue("只读描述符不可写", evidence.containsKey("readOnlyWrite") && !evidence.getBoolean("readOnlyWrite"))
+                assertTrue("只写描述符不可读", evidence.containsKey("writeOnlyRead") && !evidence.getBoolean("writeOnlyRead"))
+                for (key in listOf("readOnlyWrite", "writeOnlyRead")) {
+                    assertTrue("必须记录描述符权限拒绝原因：$key", evidence.getString(key + "Reason")?.isNotBlank() == true)
+                }
+                if (evidence.getBoolean("delegatedWrite")) {
+                    org.junit.Assert.assertEquals("delegated-probe", delegated.readText())
+                } else assertTrue("记录委托写入不可用的实际原因",
+                    evidence.getString("delegatedWriteReason")?.isNotBlank() == true)
+                val child = requireNotNull(evidence.getString("childBoundary"))
+                if (!child.startsWith("unavailable:")) {
+                    assertTrue("子进程不得读取主应用私有文件：$child", child.contains("privateRead=false"))
+                    assertTrue("子进程 UID 必须继承隔离服务：$child",
+                        child.lineSequence().firstOrNull() == "uid=" + evidence.getInt("uid"))
+                }
+                android.util.Log.i("CodexIsolationProbe",
+                    "callerUid=${evidence.getInt("callerUid")} readOnlyWrite=${evidence.getBoolean("readOnlyWrite")} writeOnlyRead=${evidence.getBoolean("writeOnlyRead")} delegatedWrite=${evidence.getBoolean("delegatedWrite")} childBoundary=$child")
                 assertTrue("独立进程不得直接读取应用私有数据", !evidence.getBoolean("privateRead"))
                 assertTrue("独立进程不得直接修改应用私有数据", !evidence.getBoolean("privateWrite"))
                 assertTrue("独立进程不得直接联网", !evidence.getBoolean("networkConnected"))
@@ -362,6 +385,7 @@ class RuntimeOwnershipInstrumentedTest {
         } finally {
             if (bound) app.unbindService(connection)
             check(sentinel.delete())
+            check(delegated.delete())
         }
     }
 
