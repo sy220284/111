@@ -9,13 +9,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** Show the effective model name only; the picker owns the detailed options. */
+/** The model name is primary; running tasks label the subsequent draft configuration. */
 @Composable
-internal fun ConversationControlBar(modelName: String, enabled: Boolean, onModel: () -> Unit) {
+internal fun ConversationControlBar(modelName: String, enabled: Boolean, onModel: () -> Unit, nextTurn: Boolean = false) {
     CodexTextAction(onClick = onModel, enabled = enabled,
         modifier = Modifier.testTag("conversation-model-control"),
         contentPadding = PaddingValues(horizontal = 2.dp)) {
-        Text(modelName.ifBlank { "选择模型" }, modifier = Modifier.weight(1f, fill = false),
+        Text((if (nextTurn) "下轮 · " else "") + modelName.ifBlank { "选择模型" }, modifier = Modifier.weight(1f, fill = false),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.labelMedium, color = Ink.parchment)
         Spacer(Modifier.width(2.dp))

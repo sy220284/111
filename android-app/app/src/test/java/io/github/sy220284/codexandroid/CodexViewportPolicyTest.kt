@@ -46,6 +46,18 @@ class CodexViewportPolicyTest {
         assertFalse(CodexViewportPolicy.fitsActions(240f, 1f, 2, 132f))
     }
 
+    @Test fun composerReservesExistingMinimumEditorWidthAndReflowsAllActions() {
+        assertFalse(CodexViewportPolicy.composerInline(320f, 5, 1f))
+        assertTrue(CodexViewportPolicy.composerInline(320f, 4, 1f))
+        assertFalse(CodexViewportPolicy.composerInline(320f, 4, 1.5f))
+        assertTrue(CodexViewportPolicy.composerInline(360f, 5, 1f))
+        assertFalse(CodexViewportPolicy.modelMenuFits(220f, 1f))
+        assertTrue(CodexViewportPolicy.modelMenuFits(300f, 1f))
+        assertFalse(CodexViewportPolicy.modelMenuFits(300f, 1.5f))
+        assertEquals(160f, CodexViewportPolicy.nestedReaderHeight(320f), 0f)
+        assertEquals(360f, CodexViewportPolicy.nestedReaderHeight(915f), 0f)
+    }
+
     @Test fun composerUsesOneIdleLineAndTwoEditingLines() {
         assertEquals(1, CodexViewportPolicy.composerInputLines(false, false))
         assertEquals(2, CodexViewportPolicy.composerInputLines(true, false))

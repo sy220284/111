@@ -12,6 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -105,11 +107,7 @@ internal fun ConversationComposer(
             attachmentContent?.invoke()
             val showStop = stopping || running
             val guideVisible = running && hasInput && !stopping
-            Row(
-                modifier = Modifier.fillMaxWidth().testTag("composer-primary-actions"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp)
-            ) {
+            ComposerPrimaryLayout(Modifier.fillMaxWidth().testTag("composer-primary-actions")) {
                 Box {
                     CodexIconAction(onClick = onAddContent, enabled = !imageImporting,
                         modifier = Modifier.size(48.dp).testTag("composer-plus")) {
@@ -120,7 +118,7 @@ internal fun ConversationComposer(
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraftChange,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
                         .onFocusChanged { inputFocused = it.isFocused }
                         .heightIn(min = 48.dp)
                         .testTag("composer-input")
@@ -144,7 +142,7 @@ internal fun ConversationComposer(
                         }
                     }
                 )
-                if (draft.length > 100 || draft.count { it == '\n' } >= 2) {
+                if (draft.isNotEmpty()) {
                     CodexIconAction(onClick = { expandedEditor = true }, modifier = Modifier.size(48.dp).testTag("composer-expand")) {
                         CodexIcon(CodexGlyph.OpenInFull, "展开编辑指令")
                     }
@@ -222,7 +220,7 @@ internal fun ConversationComposer(
                 permissionContent()
             }
             Box(Modifier.weight(1.25f, fill = false).widthIn(max = 172.dp)) {
-                ConversationControlBar(modelLabel, modelOptionsEnabled, onModel)
+                ConversationControlBar(modelLabel, modelOptionsEnabled, onModel, nextTurn = running)
                 modelMenu?.invoke()
             }
             Box {
@@ -241,5 +239,46 @@ internal fun ConversationComposer(
         footer = { CodexPrimaryButton(onClick = { expandedEditor = false }, modifier = Modifier.fillMaxWidth()) { Text("完成") } }) {
         CodexInputField(draft, onDraftChange, modifier = Modifier.fillMaxWidth().testTag("composer-expanded-input"),
             minLines = 5, maxLines = 18, label = { Text("任务指令") })
+    }
+}
+
+/** Measure one stable editor node; reflow actions without replacing its IME session. */
+@Composable
+private fun ComposerPrimaryLayout(modifier: Modifier, content: @Composable () -> Unit) {
+    val fontScale = codexEffectiveFontScale()
+    Layout(content = content, modifier = modifier) { children, constraints ->
+        val width = constraints.maxWidth
+        val target = CodexViewportPolicy.actionTarget.dp.roundToPx().coerceAtLeast(1)
+        val actionCount = children.size - 1
+        val inline = CodexViewportPolicy.composerInline(width.toDp().value, actionCount, fontScale)
+            && width > actionCount * target
+        val columns = (width / target).coerceAtLeast(1)
+        val actionWidth = minOf(target, width)
+        val editorWidth = if (inline) width - actionCount * target else width
+        val editor = children[1].measure(Constraints.fixedWidth(editorWidth))
+        val actions = children.filterIndexed { index, _ -> index != 1 }
+            .map { it.measure(Constraints.fixed(actionWidth, target)) }
+        val rowHeight = maxOf(target, editor.height)
+        val actionRows = (actions.size + columns - 1) / columns
+        val height = if (inline) rowHeight else editor.height + actionRows * target
+        layout(width, height.coerceIn(constraints.minHeight, constraints.maxHeight)) {
+            if (inline) {
+                actions.first().placeRelative(0, (rowHeight - target) / 2)
+                editor.placeRelative(target, (rowHeight - editor.height) / 2)
+                actions.drop(1).forEachIndexed { index, action ->
+                    action.placeRelative(target + editorWidth + index * target, (rowHeight - target) / 2)
+                }
+            } else {
+                editor.placeRelative(0, 0)
+                actions.forEachIndexed { index, action ->
+                    val row = index / columns
+                    val inRow = index % columns
+                    val count = minOf(columns, actions.size - row * columns)
+                    val x = if (count == 1) width - actionWidth else
+                        (width - actionWidth) * inRow / (count - 1)
+                    action.placeRelative(x, editor.height + row * target)
+                }
+            }
+        }
     }
 }

@@ -24,6 +24,19 @@ internal object CodexViewportPolicy {
         return width >= count * itemWidth + (count - 1) * gap
     }
 
+    const val composerMinimumInputWidth = 120f
+    const val actionTarget = 48f
+    const val floatingMenuWidth = 248f
+    const val wideFloatingMenuWidth = 280f
+
+    fun composerInline(width: Float, actionCount: Int, fontScale: Float): Boolean =
+        width >= actionCount * actionTarget + composerMinimumInputWidth * maxOf(1f, fontScale)
+
+    fun modelMenuFits(height: Float, fontScale: Float): Boolean =
+        height >= 48f * 3 + 120f * maxOf(1f, fontScale)
+
+    fun nestedReaderHeight(height: Float): Float = minOf(360f, height * .5f)
+
     /** Empty and unfocused is one line; editing or a retained draft is two lines. */
     fun composerInputLines(focused: Boolean, hasDraft: Boolean): Int =
         if (focused || hasDraft) 2 else 1

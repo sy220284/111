@@ -288,7 +288,9 @@ internal fun rememberNestedReplyReader(node: ReplyContentReading.Node?, count: I
             index, character, line != null), within, currentOffset(index) + character)
     }
     LaunchedEffect(node, saved, count) {
-        if (node == null || saved == null || state.isScrollInProgress) return@LaunchedEffect
+        if (node == null || saved == null) return@LaunchedEffect
+        snapshotFlow { state.isScrollInProgress }.first { !it }
+        if (node.savedNested() != saved) return@LaunchedEffect
         val match = ReplyContentAnchorPolicy.resolve(saved.entry, count, currentAt) ?: return@LaunchedEffect
         var offset = saved.offset
         if (match.line && readLines) {

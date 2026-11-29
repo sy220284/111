@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -14,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -146,9 +148,23 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
             }
         }
     }
+    val pendingValid = target != null && canSelect(target) && pendingEffort in efforts
     fun finish() {
-        if (target != null && active != null && canSelect(target) && owns()) confirming = true
-        else if (pending == null) onDismiss()
+        if (pending == null) { onDismiss(); return }
+        val choice = target ?: return
+        if (!pendingValid || !owns()) return
+        if (active != null && choice.provider != currentProvider) {
+            confirming = true
+        } else {
+            if (choice.key == selected?.key && pendingEffort == selectedEffort) {
+                onDismiss()
+                return
+            }
+            vm.chooseComposerModel(choice.provider, choice.id, pendingEffort)
+            val applied = vm.composerDrafts.value[owner]?.options
+            if (applied != null && applied.model == choice.id && applied.modelProvider == choice.provider &&
+                applied.effort == pendingEffort) onDismiss()
+        }
     }
     val destination = target
     if (confirming && destination != null && active != null) {
@@ -169,12 +185,7 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
             }, onDismiss = { confirming = false })
         return
     }
-    LaunchedEffect(pending, target, enabled, running) {
-        if (pending != null && (target == null || !enabled || running)) {
-            pending = null
-            confirming = false
-        }
-    }
+    LaunchedEffect(pendingValid) { if (!pendingValid) confirming = false }
     val failed = errors.isNotEmpty()
     val reading = loading.isNotEmpty() || (connected && providerData["providers"] == null && !failed)
     val content: @Composable ColumnScope.() -> Unit = {
@@ -184,6 +195,7 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
             reading = reading,
             problem = when {
                 !connected -> "连接尚未恢复"
+                pending != null && !pendingValid -> "所选模型或档位已不可用，请重新选择"
                 failed -> "部分模型目录读取失败"
                 !reading && rows.isEmpty() -> "暂无可用模型"
                 else -> null
@@ -191,36 +203,44 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
             onReload = { reload() },
             onSelect = { row ->
                 if (owns() && canSelect(row)) {
-                    if (active != null && row.provider != currentProvider) {
+                    if (row.key != shown?.key || !pendingValid && pending != null) {
                         pending = row
-                        pendingEffort = ComposerModelPolicy.choose(options, row.provider, row.id,
-                            catalogs[row.provider].orEmpty()).effort
-                    } else {
-                        pending = null
-                        // Re-selecting the already effective model must preserve inherited effort.
-                        if (row.key != selected?.key) vm.chooseComposerModel(row.provider, row.id)
+                        pendingEffort = if (row.key == selected?.key && selectedEffort in
+                            ComposerModelPolicy.sliderEfforts(catalogs[row.provider].orEmpty(), row.id)) selectedEffort else
+                            ComposerModelPolicy.choose(options, row.provider, row.id,
+                                catalogs[row.provider].orEmpty()).effort
                     }
                 }
             },
             onEffort = { value ->
                 if (owns() && shown != null && canSelect(shown)) {
-                    if (target != null) pendingEffort = value
-                    else vm.chooseComposerModel(shown.provider, shown.id, value)
+                    pending = shown
+                    pendingEffort = value
                 }
             })
     }
-    if (anchored) CodexFloatingMenu("切换模型", onDismiss, wide = true, scrollContent = false,
+    val viewport = rememberCodexViewport()
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime.getBottom(density) > 0
+    val budget = CodexViewportPolicy.menu(viewport.width.value, viewport.height.value,
+        if (ime) LocalCodexProtectedTop.current.value else 0f, CodexViewportPolicy.wideFloatingMenuWidth)
+    val fits = CodexViewportPolicy.modelMenuFits(budget.height, codexEffectiveFontScale())
+    var expanded by remember { mutableStateOf(anchored && !fits) }
+    LaunchedEffect(fits) { if (anchored && !fits) expanded = true }
+    val title = if (running) "下轮模型" else "切换模型"
+    if (anchored && !expanded && fits) CodexFloatingMenu(title, onDismiss, wide = true, scrollContent = false,
         headerAction = {
-            CodexTextAction(onClick = { finish() }) {
+            CodexTextAction(onClick = { finish() }, enabled = pending == null || pendingValid) {
                 Text("完成", color = Ink.coral)
             }
         }, content = content)
-    else CodexOverlayFrame(onDismissRequest = onDismiss, containerColor = Ink.elevated, contentColor = Ink.parchment) {
-        Column(Modifier.fillMaxWidth().heightIn(max = atlasSheetHeight()).navigationBarsPadding()
+    else CodexOverlayFrame(onDismissRequest = onDismiss, fullScreen = expanded,
+        containerColor = Ink.elevated, contentColor = Ink.parchment) {
+        Column(Modifier.fillMaxWidth().then(if (expanded) Modifier.fillMaxHeight() else Modifier.heightIn(max = atlasSheetHeight())).navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("切换模型", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                CodexTextAction(onClick = { finish() }) { Text("完成", color = Ink.coral) }
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                CodexTextAction(onClick = { finish() }, enabled = pending == null || pendingValid) { Text("完成", color = Ink.coral) }
             }
             content()
         }
@@ -235,8 +255,18 @@ internal fun ColumnScope.ComposerFlatModelPicker(
     reading: Boolean, problem: String?, onReload: () -> Unit,
     onSelect: (ComposerCatalogModel) -> Unit, onEffort: (String) -> Unit
 ) {
+    val listState = rememberLazyListState()
+    var located by remember { mutableStateOf(false) }
+    val initialIndex = rows.indexOfFirst { it.key == selectedKey }
+    LaunchedEffect(initialIndex, reading, problem) {
+        if (!located && initialIndex >= 0) {
+            if (!listState.isScrollInProgress && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+                listState.scrollToItem(initialIndex + (if (reading) 1 else 0) + (if (problem != null) 1 else 0))
+            located = true
+        }
+    }
     LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 264.dp)
-        .selectableGroup().testTag("composer-model-list")) {
+        .selectableGroup().testTag("composer-model-list"), state = listState) {
         if (reading) item(key = "reading") { AtlasOperationProgress("正在读取模型") }
         if (problem != null) item(key = "problem") {
             CodexNotice(problem, NoticeTone.Warning, actionLabel = "重试", onAction = onReload)

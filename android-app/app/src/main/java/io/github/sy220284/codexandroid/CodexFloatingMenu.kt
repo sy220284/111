@@ -39,7 +39,7 @@ internal fun CodexFloatingMenu(
     val viewport = rememberCodexViewport()
     val budget = CodexViewportPolicy.menu(viewport.width.value, viewport.height.value,
         if (ime > 0.dp) LocalCodexProtectedTop.current.value else 0f,
-        if (wide) 320f else 264f)
+        if (wide) CodexViewportPolicy.wideFloatingMenuWidth else CodexViewportPolicy.floatingMenuWidth)
     val topClearance = budget.top.dp
     val height = budget.height.dp
     // A simple menu must not steal the existing text field's IME connection.

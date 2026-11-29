@@ -658,6 +658,28 @@ class UiPopulatedSubpagesInstrumentedTest {
         }
     }
 
+    @Test fun narrowRunningComposerPreservesEditorAndAllFiveActions() {
+        var draft by mutableStateOf("需要检查")
+        rule.setContent {
+            CodexTheme {
+                Box(Modifier.width(320.dp)) {
+                    ConversationComposer(draft, { draft = it }, 0, true, true, false,
+                        true, true, false, {}, {}, onVoice = {})
+                }
+            }
+        }
+        val tags = listOf("composer-input", "composer-plus", "composer-expand", "composer-voice", "composer-send", "composer-stop")
+        val bounds = tags.map { rule.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+        assertTrue(bounds.first().width + 2 >= with(rule.density) { 120.dp.toPx() })
+        for (i in bounds.indices) for (j in i + 1 until bounds.size) {
+            val a = bounds[i]; val b = bounds[j]
+            assertTrue("Overlapping composer controls", minOf(a.right, b.right) - maxOf(a.left, b.left) <= 2f ||
+                minOf(a.bottom, b.bottom) - maxOf(a.top, b.top) <= 2f)
+        }
+        rule.onNodeWithTag("composer-expand").performClick()
+        rule.onNodeWithTag("composer-expanded-input").assertTextContains("需要检查")
+    }
+
     @Test fun conversationApprovalSheetRendersActualCommandAndDecision() {
         val vm = viewModel()
         val request = ServerPrompt("ci-approval", "item/commandExecution/requestApproval",

@@ -263,12 +263,13 @@ internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
                 DisposableEffect(measured) { onDispose { measured?.dispose() } }
                 val reportText: (TextLayoutResult) -> Unit = { measured?.textLayout(it) }
                 val textPosition = measured?.let { Modifier.onGloballyPositioned(it::textPosition) } ?: Modifier
+                val tableInteraction = if (block.kind == "table") rememberTableInteraction(block) else null
                 val content: @Composable () -> Unit = {
                 CompositionLocalProvider(LocalPreparedReplyBlock provides prepared) {
                 when (block.kind) {
                     "code" -> MessageCodeBlock(block, measured, textPosition, reportText)
                     in RichReplyContent.kinds -> NativeRichReplyBlock(block)
-                    "table" -> MessageTable(block, measured)
+                    "table" -> MessageTable(block, measured, checkNotNull(tableInteraction))
                     "rule" -> HorizontalDivider(color = Ink.border)
                     "heading" -> {
                         val index = blockHeading
@@ -342,7 +343,7 @@ private fun MessageCodeBlock(block: MessageBlock, measured: ReplyContentReading.
                 // Bound the inner viewport; never measure the entire code block on the UI thread.
                 val reader = rememberNestedReplyReader(measured, prepared.codeSlices.size,
                     { PreparedReplyBlock.tail(prepared.codeSlices[it].text) }, { prepared.codeSlices[it].start }, true)
-                LazyColumn(Modifier.fillMaxWidth().height(360.dp).horizontalScroll(rememberScrollState())
+                LazyColumn(Modifier.fillMaxWidth().height(CodexViewportPolicy.nestedReaderHeight(rememberCodexViewport().height.value).dp).horizontalScroll(rememberScrollState())
                     .testTag("message-code-virtual"), state = reader.state, contentPadding = PaddingValues(12.dp)) {
                     itemsIndexed(prepared.codeSlices, key = { _, slice -> slice.start }) { index, slice ->
                         DisposableEffect(reader, index) { onDispose { reader.dispose(index) } }
@@ -372,22 +373,47 @@ private fun MessageQuote(block: MessageBlock, textPosition: Modifier, reportText
     }
 }
 
+private class TableInteraction {
+    var columnPage by mutableIntStateOf(0)
+    var selecting by mutableStateOf(false)
+    var first by mutableStateOf<Pair<Int, Int>?>(null)
+    var last by mutableStateOf<Pair<Int, Int>?>(null)
+}
+
+private class TableInteractionOwner {
+    var previous: MessageBlock? = null
+    var interaction = TableInteraction()
+}
+
 @Composable
-private fun MessageTable(block: MessageBlock, measured: ReplyContentReading.Node?) {
+private fun rememberTableInteraction(block: MessageBlock): TableInteraction {
+    val owner = remember { TableInteractionOwner() }
+    val previous = owner.previous
+    val state = remember(block) {
+        // Pure append preserves cell coordinates; other edits invalidate the
+        // selection rather than allowing a different rectangle to be copied.
+        if (previous != null && previous.rows.size <= block.rows.size &&
+            previous.rows.indices.all { previous.rows[it] == block.rows[it] })
+            owner.interaction else TableInteraction()
+    }
+    SideEffect { owner.previous = block; owner.interaction = state }
+    return state
+}
+
+@Composable
+private fun MessageTable(block: MessageBlock, measured: ReplyContentReading.Node?, interaction: TableInteraction) {
     val rows = block.rows
     val prepared = checkNotNull(LocalPreparedReplyBlock.current)
     val count = prepared.tableColumns
     if (count == 0) return
-    var columnPage by remember(block) { mutableIntStateOf(0) }
+    val columnPage = interaction.columnPage.coerceIn(0, (count - 1) / 12)
     val firstColumn = columnPage * 12
     val endColumn = minOf(count, firstColumn + 12)
     val visibleColumns = endColumn - firstColumn
     val copy = rememberConversationCopy()
-    var selecting by remember(block) { mutableStateOf(false) }
-    var first by remember(block) { mutableStateOf<Pair<Int, Int>?>(null) }
-    var last by remember(block) { mutableStateOf<Pair<Int, Int>?>(null) }
-    val start = first
-    val end = last
+    val selecting = interaction.selecting
+    val start = interaction.first
+    val end = interaction.last
     fun selected(row: Int, column: Int): Boolean {
         val a = start ?: return false
         val b = end ?: a
@@ -404,7 +430,7 @@ private fun MessageTable(block: MessageBlock, measured: ReplyContentReading.Node
                 Text(if (!selecting) "表格" else if (start == null) "选择起始单元格" else if (end == null)
                     "选择结束单元格" else "已选单元格", Modifier.weight(1f),
                     color = Ink.muted, style = MaterialTheme.typography.labelMedium)
-                CodexTextAction(onClick = { selecting = !selecting; first = null; last = null },
+                CodexTextAction(onClick = { interaction.selecting = !selecting; interaction.first = null; interaction.last = null },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("message-table-select")) {
                     Text(if (selecting) "取消" else "选取")
                 }
@@ -423,11 +449,11 @@ private fun MessageTable(block: MessageBlock, measured: ReplyContentReading.Node
             }
             if (count > 12) DisableSelection {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CodexTextAction(onClick = { columnPage-- }, enabled = columnPage > 0,
+                    CodexTextAction(onClick = { interaction.columnPage = columnPage - 1 }, enabled = columnPage > 0,
                         modifier = Modifier.testTag("message-table-previous-columns")) { Text("上一组列") }
                     Text("${firstColumn + 1}–$endColumn / $count", Modifier.weight(1f), color = Ink.muted,
                         style = MaterialTheme.typography.labelSmall)
-                    CodexTextAction(onClick = { columnPage++ }, enabled = endColumn < count,
+                    CodexTextAction(onClick = { interaction.columnPage = columnPage + 1 }, enabled = endColumn < count,
                         modifier = Modifier.testTag("message-table-next-columns")) { Text("下一组列") }
                 }
             }
@@ -442,8 +468,9 @@ private fun MessageTable(block: MessageBlock, measured: ReplyContentReading.Node
                                     if (index == 0) Ink.recessed else Ink.canvas)
                                     .clickable(role = androidx.compose.ui.semantics.Role.Button,
                                         onClickLabel = "选择第 ${index + 1} 行第 ${column + 1} 列") {
-                                        if (first == null || last != null) { first = index to column; last = null }
-                                        else last = index to column
+                                        if (interaction.first == null || interaction.last != null) {
+                                            interaction.first = index to column; interaction.last = null
+                                        } else interaction.last = index to column
                                     }.testTag("message-table-cell-$index-$column")
                                 else Modifier).padding(10.dp)
                             val value = row.getOrElse(column) { "" }
@@ -474,7 +501,7 @@ private fun MessageTable(block: MessageBlock, measured: ReplyContentReading.Node
                     val reader = rememberNestedReplyReader(measured, rows.size - 1,
                         { PreparedReplyBlock.tail(rows[it + 1].joinToString(" | ")) },
                         { prepared.readingTableOffsets[it + 1] }, false)
-                    LazyColumn(Modifier.fillMaxWidth().height(360.dp).testTag("message-table-virtual"), state = reader.state) {
+                    LazyColumn(Modifier.fillMaxWidth().height(CodexViewportPolicy.nestedReaderHeight(rememberCodexViewport().height.value).dp).testTag("message-table-virtual"), state = reader.state) {
                         items(rows.size - 1, key = { it + 1 }) { index ->
                             renderRow(index + 1, rows[index + 1])
                         }
