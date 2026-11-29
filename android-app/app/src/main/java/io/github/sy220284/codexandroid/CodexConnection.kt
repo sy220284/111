@@ -395,12 +395,13 @@ class CodexConnection internal constructor(private val appContext: Context,
         writeOneWay(JSONObject().put("method", method).put("params", params))
     }
 
-    suspend fun answer(prompt: ServerPrompt, result: JSONObject) {
-        writeOneWay(JSONObject().put("id", prompt.id).put("result", result), prompt)
+    suspend fun answer(prompt: ServerPrompt, result: JSONObject, sendPermit: (() -> Boolean)? = null) {
+        writeOneWay(JSONObject().put("id", prompt.id).put("result", result), prompt, sendPermit)
     }
 
     /** Notifications and approvals occupy the same admission boundary as requests. */
-    private suspend fun writeOneWay(message: JSONObject, prompt: ServerPrompt? = null) {
+    private suspend fun writeOneWay(message: JSONObject, prompt: ServerPrompt? = null,
+        sendPermit: (() -> Boolean)? = null) {
         val id = sequence.getAndIncrement()
         val epoch = synchronized(ownership) {
             check(ownership.acceptsUserRequest()) { "运行核心正在连接或重启" }
@@ -421,7 +422,9 @@ class CodexConnection internal constructor(private val appContext: Context,
             token
         }
         try {
-            write(epoch, message, permit = { prompt == null || prompts.value.contains(prompt) },
+            write(epoch, message, permit = {
+                (prompt == null || prompts.value.contains(prompt)) && (sendPermit?.invoke() != false)
+            },
                 requireReady = true, priority = RpcPriority.Control,
                 onWritten = {
                     if (prompt != null) synchronized(ownership) {

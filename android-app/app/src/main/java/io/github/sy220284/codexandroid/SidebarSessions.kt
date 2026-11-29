@@ -99,7 +99,7 @@ internal fun SidebarSessions(
     val busy = switching || starting || "threadLibraryAction" in loading || "threadLibraryBulk" in loading
     val answerMethods = remember { setOf("item/tool/requestUserInput", "mcpServer/elicitation/request") }
     val approvals = remember(prompts) {
-        prompts.filter { it.method !in answerMethods }
+        prompts.filter { it.method !in answerMethods && it.method != "item/tool/call" }
             .groupingBy { it.params.optString("threadId") }.eachCount()
     }
     val questions = remember(prompts) {
