@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun ConversationControlBar(modelName: String, enabled: Boolean, onModel: () -> Unit) {
     CodexTextAction(onClick = onModel, enabled = enabled,
-        modifier = Modifier.fillMaxWidth().testTag("conversation-model-control"),
+        modifier = Modifier.testTag("conversation-model-control"),
         contentPadding = PaddingValues(horizontal = 2.dp)) {
         Text(modelName.ifBlank { "选择模型" }, modifier = Modifier.weight(1f, fill = false),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
