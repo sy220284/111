@@ -3,8 +3,8 @@
 
 Unlike the method-name/DTO-file audit, this consumes JSON emitted by JUnit
 directly from Android RequestContract builders. Stable DTOs use the official
-draft-07 JSON Schema. Experimental project DTOs are derived from pinned Rust
-struct fields; their limitations are reported separately.
+draft-07 JSON Schema. Experimental project and dynamic-tool fields are checked against the pinned Rust
+struct definitions; their limitations are reported separately.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ PROJECT_STRUCT = re.compile(
 )
 RUST_FIELD = re.compile(r"(?m)^[ \t]*pub ([a-z]\w*)[ \t]*:[ \t]*(.+),[ \t]*$")
 EXPERIMENTAL_FIELDS = {
-    "thread/start": {"projectId"},
+    "thread/start": {"projectId", "dynamicTools"},
     "turn/start": {"collaborationMode"},
 }
 PROJECT_METHODS = {
@@ -119,9 +119,70 @@ def schema_inventory(contracts: dict, directory: Path) -> tuple[dict[str, Any], 
     return schemas, errors
 
 
+def dynamic_tool_spec_errors(value: Any) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(value, list) or not value:
+        return ["thread/start.dynamicTools 必须是非空 DynamicToolSpec 数组"]
+
+    def check_function(tool: Any, label: str) -> None:
+        if not isinstance(tool, dict):
+            errors.append(f"{label} 必须是对象")
+            return
+        allowed = {"type", "name", "description", "inputSchema", "deferLoading"}
+        if set(tool) - allowed:
+            errors.append(f"{label} 存在未知字段：{sorted(set(tool) - allowed)}")
+        if tool.get("type") != "function":
+            errors.append(f"{label}.type 必须为 function")
+        for field in ("name", "description"):
+            if not isinstance(tool.get(field), str) or not tool[field].strip():
+                errors.append(f"{label}.{field} 必须是非空字符串")
+        schema = tool.get("inputSchema")
+        if not isinstance(schema, dict):
+            errors.append(f"{label}.inputSchema 必须是 JSON Schema 对象")
+        else:
+            try:
+                Draft7Validator.check_schema(schema)
+            except Exception as exc:
+                errors.append(f"{label}.inputSchema 不是有效 Draft-07 Schema：{exc}")
+            if schema.get("type") != "object" or schema.get("additionalProperties") is not False:
+                errors.append(f"{label}.inputSchema 必须是拒绝未知参数的对象 Schema")
+        if "deferLoading" in tool and not isinstance(tool["deferLoading"], bool):
+            errors.append(f"{label}.deferLoading 必须是布尔值")
+
+    for index, spec in enumerate(value):
+        label = f"thread/start.dynamicTools[{index}]"
+        if not isinstance(spec, dict):
+            errors.append(f"{label} 必须是对象")
+            continue
+        kind = spec.get("type")
+        if kind == "function":
+            check_function(spec, label)
+        elif kind == "namespace":
+            allowed = {"type", "name", "description", "tools"}
+            if set(spec) - allowed:
+                errors.append(f"{label} 存在未知字段：{sorted(set(spec) - allowed)}")
+            for field in ("name", "description"):
+                if not isinstance(spec.get(field), str) or not spec[field].strip():
+                    errors.append(f"{label}.{field} 必须是非空字符串")
+            tools = spec.get("tools")
+            if not isinstance(tools, list) or not tools:
+                errors.append(f"{label}.tools 必须是非空数组")
+            else:
+                for tool_index, tool in enumerate(tools):
+                    check_function(tool, f"{label}.tools[{tool_index}]")
+        else:
+            errors.append(f"{label}.type 必须为 function 或 namespace")
+    return errors
+
+
 def check_experimental_field(method: str, key: str, value: Any,
                              stable_schema: dict, thread_rust: str,
                              turn_rust: str) -> list[str]:
+    if method == "thread/start" and key == "dynamicTools":
+        if '#[experimental("thread/start.dynamicTools")]' not in thread_rust or (
+                "pub dynamic_tools: Option<Vec<DynamicToolSpec>>" not in thread_rust):
+            return ["Rust ThreadStartParams 未声明实验性 dynamicTools 字段"]
+        return dynamic_tool_spec_errors(value)
     if method == "thread/start" and key == "projectId":
         if '#[experimental("thread/start.projectId")]' not in thread_rust:
             return ["Rust 未声明实验性 thread/start.projectId"]
