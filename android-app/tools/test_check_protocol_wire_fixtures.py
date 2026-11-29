@@ -88,7 +88,7 @@ class WireFixturesTest(unittest.TestCase):
                 "deferLoading": True
             }]
         }]
-        rust = '#[experimental("thread/start.dynamicTools")]\\npub dynamic_tools: Option<Vec<DynamicToolSpec>>,'
+        rust = '#[experimental("thread/start.dynamicTools")]\npub dynamic_tools: Option<Vec<DynamicToolSpec>>,'
         errors, _ = self.check({"cwd": "/data/work", "dynamicTools": tools},
                                thread_rust=rust)
         self.assertEqual([], errors)
@@ -98,7 +98,7 @@ class WireFixturesTest(unittest.TestCase):
             "type": "namespace", "name": "codex_android",
             "description": "Android task tools", "tools": [], "unexpected": True
         }]
-        rust = '#[experimental("thread/start.dynamicTools")]\\npub dynamic_tools: Option<Vec<DynamicToolSpec>>,'
+        rust = '#[experimental("thread/start.dynamicTools")]\npub dynamic_tools: Option<Vec<DynamicToolSpec>>,'
         errors, _ = self.check({"cwd": "/data/work", "dynamicTools": tools},
                                thread_rust=rust)
         self.assertTrue(any("未知字段" in error or "非空数组" in error for error in errors), errors)
