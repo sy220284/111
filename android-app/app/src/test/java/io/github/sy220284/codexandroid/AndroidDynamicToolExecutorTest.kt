@@ -31,12 +31,13 @@ class AndroidDynamicToolExecutorTest {
                 .put("status", JSONObject().put("type", "idle"))))
                 .put("nextCursor", JSONObject.NULL)
         }
-        val result = executor.execute(prompt("list_threads", JSONObject().put("limit", 4)))
+        val result = executor.execute(prompt("list_threads", JSONObject().put("limit", 4).put("cursor", "page-2")))
         assertTrue(result.getBoolean("success"))
         assertEquals("thread-1", body(result).getJSONArray("threads")
             .getJSONObject(0).getString("id"))
         assertEquals("thread/list", calls.single().first)
         assertEquals(4, calls.single().second.getInt("limit"))
+        assertEquals("page-2", calls.single().second.getString("cursor"))
         assertTrue(calls.single().second.getBoolean("currentAccountOnly"))
     }
 
@@ -172,6 +173,56 @@ class AndroidDynamicToolExecutorTest {
         assertFalse(value.getBoolean("timedOut"))
         assertEquals("child", value.getJSONObject("wake").getString("threadId"))
         assertTrue(value.getJSONArray("polls").getJSONObject(0).getString("cursor").contains("turn-1"))
+    }
+
+    @Test fun oversizedEscapedDelegationIsRejectedBeforeCreatingThread() = runBlocking {
+        val executor = AndroidDynamicToolExecutor { _, _, _, _ -> error("RPC must not be reached") }
+        try {
+            executor.execute(prompt("create_thread", JSONObject().put("prompt", "&".repeat(900))))
+            throw AssertionError("Oversized delegation was accepted")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("上下文预算"))
+        }
+    }
+
+    @Test fun waitWakesForApprovalWithoutReportingCompletion() = runBlocking {
+        val executor = AndroidDynamicToolExecutor { method, _, _, _ ->
+            check(method == "thread/list")
+            JSONObject().put("data", JSONArray().put(JSONObject().put("id", "child")
+                .put("status", JSONObject().put("type", "active")
+                    .put("activeFlags", JSONArray().put("waitingOnApproval")))))
+        }
+        val result = body(executor.execute(prompt("wait_threads",
+            JSONObject().put("targets", JSONArray().put(JSONObject().put("threadId", "child")))
+                .put("timeoutMs", 0))))
+        assertEquals("actionableStatus", result.getJSONObject("wake").getString("reason"))
+        assertEquals("waitingOnApproval", result.getJSONArray("polls").getJSONObject(0)
+            .getJSONArray("activeFlags").getString(0))
+    }
+
+    @Test fun matchingCompletionNotificationRefreshesWithoutWaitingForPollInterval() = runBlocking {
+        val events = kotlinx.coroutines.flow.MutableSharedFlow<JSONObject>()
+        var observations = 0
+        val executor = AndroidDynamicToolExecutor(events) { method, _, _, _ ->
+            when (method) {
+                "thread/list" -> {
+                    observations++
+                    if (observations == 1) events.emit(JSONObject().put("method", "turn/completed")
+                        .put("params", JSONObject().put("threadId", "child")))
+                    JSONObject().put("data", JSONArray().put(JSONObject().put("id", "child")
+                        .put("status", JSONObject().put("type", if (observations == 1) "active" else "idle"))))
+                }
+                "thread/turns/list" -> JSONObject().put("data", JSONArray().put(JSONObject()
+                    .put("id", "finished").put("status", "completed")))
+                else -> error("Unexpected RPC $method")
+            }
+        }
+        val result = body(executor.execute(prompt("wait_threads",
+            JSONObject().put("targets", JSONArray().put(JSONObject().put("threadId", "child")))
+                .put("timeoutMs", 2_000))))
+        assertFalse(result.getBoolean("timedOut"))
+        assertEquals(2, observations)
+        assertEquals("finished", result.getJSONObject("wake").getString("turnId"))
     }
 
     @Test fun idleThreadWithoutAnyTurnDoesNotReportCompletion() = runBlocking {

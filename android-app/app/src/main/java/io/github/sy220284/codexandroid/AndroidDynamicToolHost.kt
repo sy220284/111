@@ -7,7 +7,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -51,7 +54,7 @@ internal class AndroidDynamicToolHost(
         hostScope.launch(Dispatchers.IO) {
             try {
                 val response = try {
-                    val executor = AndroidDynamicToolExecutor { method, params, epoch, timeout ->
+                    val executor = AndroidDynamicToolExecutor(vm.bridge.events) { method, params, epoch, timeout ->
                         check(epoch == owner.epoch) { "动态工具请求连接已变化" }
                         owner.request(vm, method, params, timeout)
                     }
@@ -74,6 +77,7 @@ internal class AndroidDynamicToolHost(
 }
 
 internal class AndroidDynamicToolExecutor(
+    private val events: Flow<JSONObject> = emptyFlow(),
     private val request: suspend (String, JSONObject, Long, Long?) -> JSONObject
 ) {
     private companion object { const val MAX_DELEGATED_INPUT_BYTES = 1_256 }
@@ -112,7 +116,7 @@ internal class AndroidDynamicToolExecutor(
         request(method, params, epoch, timeoutMillis)
 
     private suspend fun listThreads(epoch: Long, args: JSONObject, archived: Boolean): JSONObject {
-        validateKeys(args, if (archived) setOf("limit", "cursor") else setOf("limit"))
+        validateKeys(args, setOf("limit", "cursor"))
         val limit = integer(args, "limit", 10, 1, 50)
         val params = JSONObject()
             .put("currentAccountOnly", true)
@@ -197,6 +201,7 @@ internal class AndroidDynamicToolExecutor(
     private suspend fun createThread(epoch: Long, parentThreadId: String, args: JSONObject): JSONObject {
         validateKeys(args, setOf("prompt", "title", "model"), setOf("prompt"))
         val prompt = boundedPrompt(requiredString(args, "prompt"))
+        val delegated = delegatedPrompt(parentThreadId, prompt)
         val requestedTitle = optionalString(args, "title")?.trim()?.takeIf { it.isNotEmpty() }
         require(requestedTitle == null || requestedTitle.length <= 200) { "会话标题最多 200 个字符" }
         val modelOverride = optionalString(args, "model")
@@ -221,7 +226,7 @@ internal class AndroidDynamicToolExecutor(
                 titleWarning = "任务已创建，但标题设置失败：${truncate(failure.message ?: "未知错误", 180)}"
             }
         }
-        val turn = toolOutputTurn(childId, "create_thread", delegatedPrompt(parentThreadId, prompt))
+        val turn = toolOutputTurn(childId, "create_thread", delegated)
         settings.sandboxPolicy?.let { turn.put("sandboxPolicy", it) }
         val turnResponse = try {
             rpc(epoch, "turn/start", turn, 120_000L)
@@ -244,12 +249,13 @@ internal class AndroidDynamicToolExecutor(
         val prompt = boundedPrompt(requiredString(args, "prompt"))
         val modelOverride = optionalString(args, "model")
         require(modelOverride == null || modelOverride.length <= 200) { "模型 ID 最多 200 个字符" }
+        val delegated = delegatedPrompt(callingThread, prompt)
         val target = readThreadMeta(epoch, targetId)
         require(!target.optBoolean("ephemeral")) { "临时会话不能接收后台任务" }
         rpc(epoch, "thread/resume", JSONObject()
             .put("threadId", targetId)
             .put("excludeTurns", target.optString("historyMode") == "paginated"), 120_000L)
-        val turn = toolOutputTurn(targetId, "send_message_to_thread", delegatedPrompt(callingThread, prompt))
+        val turn = toolOutputTurn(targetId, "send_message_to_thread", delegated)
         modelOverride?.let { turn.put("model", it) }
         val response = try {
             rpc(epoch, "turn/start", turn, 120_000L)
@@ -339,7 +345,9 @@ internal class AndroidDynamicToolExecutor(
             for (target in targets) {
                 val thread = byId[target.threadId]
                     ?: throw IllegalArgumentException("找不到待等待的会话：${target.threadId}")
+                val rawStatus = thread.optJSONObject("status")
                 val status = statusType(thread.opt("status"))
+                val flags = rawStatus?.optJSONArray("activeFlags")
                 var latest: JSONObject? = null
                 if (status == "idle") {
                     val turns = rpc(epoch, "thread/turns/list", JSONObject()
@@ -349,7 +357,7 @@ internal class AndroidDynamicToolExecutor(
                 }
                 val cursor = JSONObject()
                     .put("updatedAt", thread.opt("updatedAt") ?: JSONObject.NULL)
-                    .put("status", status)
+                    .put("status", rawStatus ?: status)
                     .put("turnId", latest?.opt("id") ?: JSONObject.NULL)
                     .put("turnStatus", latest?.opt("status") ?: JSONObject.NULL)
                     .toString()
@@ -359,13 +367,20 @@ internal class AndroidDynamicToolExecutor(
                     latestStatus in setOf("completed", "failed", "interrupted")
                 snapshots.put(JSONObject()
                     .put("threadId", target.threadId).put("status", status)
+                    .put("activeFlags", flags ?: JSONArray())
                     .put("cursor", cursor).put("changed", changed)
                     .put("latestTurn", latest?.let { JSONObject()
                         .put("id", it.opt("id") ?: JSONObject.NULL)
                         .put("status", it.opt("status") ?: JSONObject.NULL) } ?: JSONObject.NULL))
-                if (completed && changed && wake == null) {
-                    wake = JSONObject().put("threadId", target.threadId)
-                        .put("reason", "turnCompleted")
+                if (wake == null) {
+                    val reason = when {
+                        completed && changed -> "turnCompleted"
+                        status == "active" && (flags?.length() ?: 0) > 0 -> "actionableStatus"
+                        status in setOf("notLoaded", "systemError") -> "inactiveStatus"
+                        else -> null
+                    }
+                    if (reason != null) wake = JSONObject().put("threadId", target.threadId)
+                        .put("reason", reason)
                         .put("turnId", latest?.opt("id") ?: JSONObject.NULL)
                 }
             }
@@ -375,15 +390,39 @@ internal class AndroidDynamicToolExecutor(
                     .put("polls", snapshots).put("wake", it).put("pollCount", polls)
             }
         }
-        // Zero means one observation. Positive time budgets include the RPCs.
-        if (timeout == 0) return poll() ?: timedOut()
+        // As in the locked TUI, a one-shot observation has a five-second
+        // snapshot budget. Positive waits include every RPC and notification wait.
+        if (timeout == 0) return withTimeoutOrNull(5_000L) { poll() } ?: timedOut()
+        val targetIds = targets.map { it.threadId }.toSet()
         return withTimeoutOrNull(timeout.toLong()) {
-            var result = poll()
-            while (result == null) {
-                delay(2_000L)
-                result = poll()
+            coroutineScope {
+                val signals = Channel<Unit>(Channel.CONFLATED)
+                // Subscribe before the first authoritative read so a concurrent
+                // completion cannot be lost between the snapshot and the wait.
+                val listener = launch(start = CoroutineStart.UNDISPATCHED) {
+                    events.collect { event ->
+                        val method = event.optString("method")
+                        val threadId = event.optJSONObject("params")?.optString("threadId")
+                        if (threadId in targetIds && method in setOf("thread/status/changed",
+                                "thread/closed", "turn/started", "turn/completed")) {
+                            signals.trySend(Unit)
+                        }
+                    }
+                }
+                try {
+                    var result = poll()
+                    while (result == null) {
+                        // Refresh infrequently when no matching event arrives, for
+                        // remote state updates without a local notification.
+                        withTimeoutOrNull(5_000L) { signals.receive() }
+                        result = poll()
+                    }
+                    result
+                } finally {
+                    listener.cancel()
+                    signals.cancel()
+                }
             }
-            result
         } ?: timedOut()
     }
 
