@@ -25,7 +25,7 @@ internal suspend fun CodexViewModel.establishMediaAnalysisSource(draftOwner: Str
     workspaceTasks.relocateProject(project, owner)
     check(permit()) { "分析所属草稿已变化" }
     val params = ComposerPermissionPolicy.apply(ProjectRequestContract.threadStart(
-        File(cwd), project, submission.model, submission.provider).apply {
+        File(cwd), project, submission.model, submission.provider, includeDynamicTools = false).apply {
             if (AnswerWorkspaceStore.isolated(workspaceRoot, cwd)) put("runtimeWorkspaceRoots", JSONArray().put(cwd))
         }, permission)
     val response = modelPreviews.request("thread/start", params, config, expectedSession = owner.epoch, sendPermit = permit)
