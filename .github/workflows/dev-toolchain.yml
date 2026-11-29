@@ -2,6 +2,15 @@ name: 111 开发工具链产物与离线验收
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/dev-toolchain.yml
+      - .github/workflows/prepare-host-toolchain.yml
+      - .github/workflows/prepare-aux-toolchain.yml
+      - .github/actions/publish-toolchain-shards/**
+      - tools/dev/ci_host.py
+      - tools/dev/host_components.py
+      - tools/dev/test_host_components.py
 
 permissions:
   contents: read
@@ -12,7 +21,82 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  shard-roundtrip:
+    name: 工具链真实分片上传与下载回归
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 生成多分片并运行本地合同测试
+        env:
+          PYTHONPATH: tools/dev
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools/dev -p 'test_host_components.py'
+          python3 - <<'PYTHON'
+          import os
+          import pathlib
+          import random
+          import subprocess
+          from host_components import bundle
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"shard-test"
+          (root/"source").mkdir(parents=True)
+          (root/"source/kernel").write_bytes(random.Random(111).randbytes(4096))
+          (root/"bundles").mkdir()
+          bundle.PART_SIZE=1024
+          head=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
+          pin=bundle.pack("emulator",root/"source",root/"bundles/emulator",head)
+          (root/"emulator.sha256").write_text(pin)
+          PYTHON
+      - uses: ./.github/actions/publish-toolchain-shards
+        id: upload
+        with:
+          bundles: ${{ runner.temp }}/shard-test/bundles
+          components: emulator
+      - name: 通过真实产物 ID 逐片下载并安装
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARD_IDS: ${{ steps.upload.outputs.ids }}
+          PYTHONPATH: tools/dev
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import pathlib
+          import shutil
+          import time
+          from host_components import api, bundle, install, materialize, validate_artifact, timestamp
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"shard-test"
+          ids=json.loads(os.environ["SHARD_IDS"])
+          assert len(ids)>1
+          rows={}
+          for name,artifact_id in ids.items():
+              for attempt in range(5):
+                  try:
+                      row=api(f"actions/artifacts/{artifact_id}")
+                      break
+                  except __import__("subprocess").CalledProcessError:
+                      if attempt==4:
+                          raise
+                      time.sleep(2)
+              assert row["id"]==artifact_id and row["name"]==name
+              assert row["workflow_run"]["id"]==int(os.environ["GITHUB_RUN_ID"])
+              created=timestamp(row["created_at"])
+              validate_artifact(name,row,(created,created))
+              rows[name]=row
+          pin=(root/"emulator.sha256").read_text()
+          produced=root/"bundles/emulator"
+          head=bundle.load_manifest(produced,"emulator",pin)["head"]
+          shutil.copyfile(produced/"manifest.json",root/"emulator.manifest.json")
+          materialize("emulator",root,head,pin,rows,root/"downloaded/emulator")
+          installed=install(root/"installed",root/"downloaded",root,head,["emulator"])
+          assert (pathlib.Path(installed["emulator"])/"kernel").read_bytes()==(root/"source/kernel").read_bytes()
+          print(f"已从 GitHub 下载全部 {len(rows)} 个分片，整包校验及离线安装通过")
+          PYTHON
   shared:
+    if: github.event_name == 'workflow_dispatch'
     name: 777 固定共享产物与工作流检查
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -28,42 +112,49 @@ jobs:
           bash tools/dev/check-ci-toolchain.sh
 
   android:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/prepare-host-toolchain.yml
     with:
       group: android
       source_sha: ${{ github.sha }}
 
   rust:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/prepare-host-toolchain.yml
     with:
       group: rust
       source_sha: ${{ github.sha }}
 
   node:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/prepare-aux-toolchain.yml
     with:
       group: node
       source_sha: ${{ github.sha }}
 
   wheelhouse:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/prepare-aux-toolchain.yml
     with:
       group: wheelhouse
       source_sha: ${{ github.sha }}
 
   emulator:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/prepare-aux-toolchain.yml
     with:
       group: emulator
       source_sha: ${{ github.sha }}
 
   llvm:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/prepare-aux-toolchain.yml
     with:
       group: llvm
       source_sha: ${{ github.sha }}
 
   patcher:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/prepare-aux-toolchain.yml
     with:
       group: patcher

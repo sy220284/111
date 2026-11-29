@@ -8,13 +8,14 @@ import pathlib
 import re
 import subprocess
 import tempfile
-from urllib.parse import urlencode
-from host_components import api, complete_index, download_artifact, install, environment, timestamp, require, JOB_NAMES, GROUPS
+from host_components import (api, complete_index, download_artifact, install, environment, timestamp, require,
+    JOB_NAMES, GROUPS, artifact_base, pins_base, select_artifacts, validate_artifact, component_artifact_names,
+    materialize)
 from build_recipe import job_recipe
 
 WORKFLOWS = {".github/workflows/dev-toolchain.yml"}
 # Keep actual production and verification inputs, not download/monitoring consumers.
-RECIPE = ("tools/build/component-bundle.py", "tools/dev/host_components.py",
+RECIPE = (".github/actions/publish-toolchain-shards", "tools/build/component-bundle.py", "tools/dev/host_components.py",
           "tools/dev/toolchain-lock.json", "tools/build/platform_toolchain.py", "tools/build/platform-toolchain.json", "tools/dev/run-without-network.sh", "tools/dev/ai-toolchain.py")
 HEX = re.compile(r"[0-9a-f]{64}")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -58,8 +59,16 @@ def key(group, source="HEAD"):
     producer = job_recipe(git("show", f"{source}:{workflow}"), group if group in ("android", "rust") else "prepare")
     return hashlib.sha256(json.dumps([group,"linux-x86_64-ubuntu-24.04",producer,sorted(result)],separators=(",",":")).encode()).hexdigest()
 
-def names(group, fingerprint):
-    return ["111-toolchain-"+n for n in GROUPS[group]]+["111-toolchain-"+group+"-manifest-pins-"+fingerprint]
+def index_name(group,fingerprint):
+    return pins_base(group)+"-"+fingerprint
+
+def validate_ids(group,fingerprint,ids):
+    pin=index_name(group,fingerprint)
+    expected={pin}
+    for component in GROUPS[group]:
+        expected.update(component_artifact_names(component,ids))
+    require(set(ids)==expected and all(type(i) is int and i>0 for i in ids.values()) and
+            len(set(ids.values()))==len(ids),"invalid artifact IDs")
 
 def direct_job(run,group):
     attempt=run["run_attempt"]
@@ -79,17 +88,16 @@ def review(run, group, fingerprint, artifact_ids=None):
     if job is None:
         return None
  
-    start,end=timestamp(job["started_at"]),timestamp(job["completed_at"])
-    selected={}
-    for name in names(group,fingerprint):
-        rows=complete_index(f"actions/runs/{run['id']}/artifacts?"+urlencode({"name":name}),"artifacts",api)
-        matches=[r for r in rows if r["name"]==name and not r["expired"] and
-                 type(r.get("id")) is int and r.get("size_in_bytes",0)>0 and
-                 re.fullmatch(r"sha256:[0-9a-f]{64}",r.get("digest") or "") and
-                 start<=timestamp(r["created_at"])<=end]
-        if len(matches)!=1 or (artifact_ids is not None and matches[0]["id"]!=artifact_ids.get(name)):
+    window=timestamp(job["started_at"]),timestamp(job["completed_at"])
+    rows=complete_index(f"actions/runs/{run['id']}/artifacts","artifacts",api)
+    try:
+        selected=select_artifacts(rows,group,GROUPS[group],index_name(group,fingerprint))
+        for name,row in selected.items():
+            validate_artifact(name,row,window)
+        if artifact_ids is not None and {n:r["id"] for n,r in selected.items()}!=artifact_ids:
             return None
-        selected[name]=matches[0]
+    except ValueError:
+        return None
     return selected
 
 def descriptor(group,source,fingerprint,run_id,rows):
@@ -104,20 +112,20 @@ def ancestor(old,source):
     return rc==0
 
 def restore(group,source,fingerprint):
-    index_name=names(group,fingerprint)[-1]
+    pin_name=index_name(group,fingerprint)
     current=int(os.environ.get("GITHUB_RUN_ID","0"))
     for page in range(1,11):
-        rows=api(f"actions/artifacts?name={index_name}&per_page=100&page={page}")["artifacts"]
+        rows=api(f"actions/artifacts?name={pin_name}&per_page=100&page={page}")["artifacts"]
         for row in rows:
             rid=(row.get("workflow_run") or {}).get("id")
-            if not rid or rid==current or row.get("expired") or row["name"]!=index_name:
+            if not rid or rid==current or row.get("expired") or row["name"]!=pin_name:
                 continue
             run=api(f"actions/runs/{rid}")
             old=run.get("head_sha","")
             if not valid_run(run) or not SHA.fullmatch(old) or not ancestor(old,source) or key(group,old)!=fingerprint:
                 continue
             accepted=review(run,group,fingerprint)
-            if accepted is not None and accepted[index_name]["id"]==row["id"]:
+            if accepted is not None and accepted[pin_name]["id"]==row["id"]:
                 print(f"复用已断网验收的 {group} 产物：{rid} / {old}",flush=True)
                 return descriptor(group,old,fingerprint,rid,accepted)
         if len(rows)<100:
@@ -127,8 +135,8 @@ def restore(group,source,fingerprint):
 def consume(group, record, root, components=None):
     require(record["schema"]==1 and record["group"]==group and SHA.fullmatch(record["source"]) and HEX.fullmatch(record["key"]),"invalid producer descriptor")
     require(record["key"]==key(group),"host build inputs changed")
-    require(type(record["run"]) is int and record["run"]>0 and set(record["ids"])==set(names(group,record["key"])),"invalid artifact IDs")
-    require(all(type(v) is int and v>0 for v in record["ids"].values()),"invalid artifact ID")
+    require(type(record["run"]) is int and record["run"]>0,"invalid producer run ID")
+    validate_ids(group,record["key"],record["ids"])
     run=api(f"actions/runs/{record['run']}")
     current=int(os.environ.get("GITHUB_RUN_ID","0"))
     require(run["id"]==record["run"] and (run.get("head_sha")==record["source"] or
@@ -140,11 +148,13 @@ def consume(group, record, root, components=None):
     root.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root,prefix=".ci-host-") as tmp:
         directory=pathlib.Path(tmp)
-        pin_name=names(group,record["key"])[-1]
-        download_artifact(rows[pin_name],directory/("111-toolchain-"+group+"-manifest-pins"))
-        for n in selected_names:
-            name="111-toolchain-"+n
-            download_artifact(rows[name],directory/name)
+        pin_name=index_name(group,record["key"])
+        pins=directory/pins_base(group)
+        download_artifact(rows[pin_name],pins)
+        for name in selected_names:
+            pin=(pins/(name+".sha256")).read_text().strip()
+            require(HEX.fullmatch(pin),"invalid published manifest pin")
+            materialize(name,pins,record["source"],pin,rows,directory/artifact_base(name))
         install(root,directory,directory,record["source"],selected_names)
     return environment(root,selected_names)
 
@@ -160,6 +170,7 @@ def main():
     p.add_argument("--key")
     p.add_argument("--root",type=pathlib.Path)
     p.add_argument("--ids",nargs="*")
+    p.add_argument("--shard-ids",default="{}")
     p.add_argument("--components",nargs="+")
     a=p.parse_args()
     source=git("rev-parse",a.source)
@@ -174,8 +185,12 @@ def main():
             output("descriptor",json.dumps(record,separators=(",",":")))
     elif a.command=="emit":
         require(a.key==fingerprint,"producer fingerprint changed")
-        ids=dict((name,int(value)) for name,value in (s.split("=",1) for s in a.ids))
-        require(set(ids)==set(names(a.group,fingerprint)) and all(i>0 for i in ids.values()),"incomplete published artifact set")
+        ids=json.loads(a.shard_ids)
+        for entry in a.ids or ():
+            name,value=entry.split("=",1)
+            require(name not in ids,"duplicate published artifact name")
+            ids[name]=int(value)
+        validate_ids(a.group,fingerprint,ids)
         output("descriptor",json.dumps({"schema":1,"group":a.group,"source":source,"key":fingerprint,
               "run":int(os.environ["GITHUB_RUN_ID"]),"ids":ids},separators=(",",":")))
     else:
