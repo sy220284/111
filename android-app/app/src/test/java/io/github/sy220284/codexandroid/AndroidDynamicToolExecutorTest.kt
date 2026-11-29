@@ -1,0 +1,189 @@
+package io.github.sy220284.codexandroid
+
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AndroidDynamicToolExecutorTest {
+    private fun prompt(tool: String, arguments: JSONObject,
+        threadId: String = "parent", namespace: String = "codex_android") = ServerPrompt(
+        7L, "item/tool/call",
+        JSONObject().put("namespace", namespace).put("tool", tool)
+            .put("threadId", threadId).put("turnId", "turn-parent")
+            .put("arguments", arguments),
+        41L
+    )
+
+    private fun body(response: JSONObject): JSONObject =
+        JSONObject(response.getJSONArray("contentItems").getJSONObject(0).getString("text"))
+
+    @Test fun listsActiveThreadsThroughOfficialAppServer() = runBlocking {
+        val calls = mutableListOf<Pair<String, JSONObject>>()
+        val executor = AndroidDynamicToolExecutor { method, params, epoch, _ ->
+            assertEquals(41L, epoch)
+            calls += method to JSONObject(params.toString())
+            JSONObject().put("data", JSONArray().put(JSONObject()
+                .put("id", "thread-1").put("preview", "task summary")
+                .put("status", JSONObject().put("type", "idle"))))
+                .put("nextCursor", JSONObject.NULL)
+        }
+        val result = executor.execute(prompt("list_threads", JSONObject().put("limit", 4)))
+        assertTrue(result.getBoolean("success"))
+        assertEquals("thread-1", body(result).getJSONArray("threads")
+            .getJSONObject(0).getString("id"))
+        assertEquals("thread/list", calls.single().first)
+        assertEquals(4, calls.single().second.getInt("limit"))
+        assertTrue(calls.single().second.getBoolean("currentAccountOnly"))
+    }
+
+    @Test fun readsThreadTurnsAndChronologicalMessageItems() = runBlocking {
+        val calls = mutableListOf<String>()
+        val executor = AndroidDynamicToolExecutor { method, _, _, _ ->
+            calls += method
+            when (method) {
+                "thread/read" -> JSONObject().put("thread", JSONObject()
+                    .put("id", "thread-1").put("name", "Review").put("preview", "summary")
+                    .put("status", JSONObject().put("type", "idle")))
+                "thread/turns/list" -> JSONObject().put("data", JSONArray().put(JSONObject()
+                    .put("id", "turn-1").put("status", "completed")))
+                "thread/items/list" -> JSONObject().put("data", JSONArray().put(JSONObject()
+                    .put("item", JSONObject().put("id", "item-1").put("type", "agentMessage")
+                        .put("content", JSONArray().put(JSONObject()
+                            .put("type", "text").put("text", "Task completed"))))))
+                else -> error("Unexpected RPC $method")
+            }
+        }
+        val result = executor.execute(prompt("read_thread", JSONObject().put("threadId", "thread-1")))
+        assertTrue(result.getBoolean("success"))
+        val turns = body(result).getJSONArray("turns")
+        assertEquals("turn-1", turns.getJSONObject(0).getString("id"))
+        assertEquals("Task completed", turns.getJSONObject(0).getJSONArray("items")
+            .getJSONObject(0).getString("text"))
+        assertEquals(listOf("thread/read", "thread/turns/list", "thread/items/list"), calls)
+    }
+
+    @Test fun createsChildThreadWithInheritedWorkspacePermissionsAndRegisteredTools() = runBlocking {
+        val calls = mutableListOf<Pair<String, JSONObject>>()
+        val sandbox = JSONObject().put("type", "workspaceWrite")
+            .put("writableRoots", JSONArray().put("/work"))
+            .put("networkAccess", false).put("excludeTmpdirEnvVar", false)
+            .put("excludeSlashTmp", false)
+        val executor = AndroidDynamicToolExecutor { method, params, _, _ ->
+            calls += method to JSONObject(params.toString())
+            when (method) {
+                "thread/read" -> JSONObject().put("thread", JSONObject()
+                    .put("id", "parent").put("ephemeral", false)
+                    .put("historyMode", "paginated").put("projectId", "project-1"))
+                "thread/resume" -> JSONObject().put("thread", JSONObject().put("id", "parent"))
+                    .put("model", "gpt-6").put("modelProvider", "openai")
+                    .put("serviceTier", JSONObject.NULL).put("cwd", "/work")
+                    .put("approvalPolicy", JSONObject().put("type", "on-request"))
+                    .put("approvalsReviewer", JSONObject().put("type", "default"))
+                    .put("sandbox", sandbox).put("runtimeWorkspaceRoots", JSONArray().put("/work"))
+                "thread/start" -> JSONObject().put("thread", JSONObject().put("id", "child-1"))
+                "thread/name/set" -> JSONObject()
+                "turn/start" -> JSONObject().put("turn", JSONObject().put("id", "turn-child"))
+                else -> error("Unexpected RPC $method")
+            }
+        }
+        val result = executor.execute(prompt("create_thread",
+            JSONObject().put("prompt", "Review the authentication flow")
+                .put("title", "Authentication review")))
+        assertTrue(result.getBoolean("success"))
+        val value = body(result)
+        assertEquals("child-1", value.getString("threadId"))
+        assertEquals("turn-child", value.getString("turnId"))
+        val start = calls.first { it.first == "thread/start" }.second
+        assertEquals("workspace-write", start.getString("sandbox"))
+        assertEquals("project-1", start.getString("projectId"))
+        assertEquals("gpt-6", start.getString("model"))
+        assertEquals("codex_android", start.getJSONArray("dynamicTools")
+            .getJSONObject(0).getString("name"))
+        assertTrue(calls.first { it.first == "thread/resume" }.second.getBoolean("excludeTurns"))
+        val turn = calls.first { it.first == "turn/start" }.second
+        assertEquals("workspaceWrite", turn.getJSONObject("sandboxPolicy").getString("type"))
+        assertEquals("Review the authentication flow",
+            turn.getJSONObject("toolOutput").getString("output"))
+    }
+
+    @Test fun sendsTaskToAnotherThreadAndPreservesItsExecutionContext() = runBlocking {
+        val calls = mutableListOf<String>()
+        val executor = AndroidDynamicToolExecutor { method, _, _, _ ->
+            calls += method
+            when (method) {
+                "thread/read" -> JSONObject().put("thread", JSONObject()
+                    .put("id", "target").put("ephemeral", false).put("historyMode", "paginated"))
+                "thread/resume" -> JSONObject().put("thread", JSONObject().put("id", "target"))
+                "turn/start" -> JSONObject().put("turn", JSONObject().put("id", "turn-next"))
+                else -> error("Unexpected RPC $method")
+            }
+        }
+        val result = executor.execute(prompt("send_message_to_thread",
+            JSONObject().put("threadId", "target").put("prompt", "Continue the test")))
+        assertTrue(result.getBoolean("success"))
+        assertEquals("turn-next", body(result).getString("turnId"))
+        assertEquals(listOf("thread/read", "thread/resume", "turn/start"), calls)
+    }
+
+    @Test fun waitsForIdleBackgroundThreadAndReturnsResumeCursor() = runBlocking {
+        val executor = AndroidDynamicToolExecutor { method, _, _, _ ->
+            when (method) {
+                "thread/list" -> JSONObject().put("data", JSONArray().put(JSONObject()
+                    .put("id", "child").put("updatedAt", 123)
+                    .put("status", JSONObject().put("type", "idle"))))
+                "thread/turns/list" -> JSONObject().put("data", JSONArray().put(JSONObject()
+                    .put("id", "turn-1").put("status", "completed")))
+                else -> error("Unexpected RPC $method")
+            }
+        }
+        val result = executor.execute(prompt("wait_threads",
+            JSONObject().put("targets", JSONArray().put(JSONObject().put("threadId", "child")))
+                .put("timeoutMs", 0)))
+        assertTrue(result.getBoolean("success"))
+        val value = body(result)
+        assertFalse(value.getBoolean("timedOut"))
+        assertEquals("child", value.getJSONObject("wake").getString("threadId"))
+        assertTrue(value.getJSONArray("polls").getJSONObject(0).getString("cursor").contains("turn-1"))
+    }
+
+    @Test fun archivesAndForksOnlyThroughOfficialThreadMutations() = runBlocking {
+        val calls = mutableListOf<String>()
+        val executor = AndroidDynamicToolExecutor { method, _, _, _ ->
+            calls += method
+            when (method) {
+                "thread/read" -> JSONObject().put("thread", JSONObject()
+                    .put("id", "other").put("ephemeral", false))
+                "thread/fork" -> JSONObject().put("thread", JSONObject().put("id", "fork-1"))
+                "thread/archive" -> JSONObject()
+                else -> error("Unexpected RPC $method")
+            }
+        }
+        val fork = executor.execute(prompt("fork_thread", JSONObject().put("threadId", "other")))
+        assertTrue(fork.getBoolean("success"))
+        assertEquals("fork-1", body(fork).getString("threadId"))
+        val archived = executor.execute(prompt("set_thread_archived",
+            JSONObject().put("threadId", "other").put("archived", true)))
+        assertTrue(archived.getBoolean("success"))
+        assertEquals(listOf("thread/read", "thread/fork", "thread/archive"), calls)
+    }
+
+    @Test fun rejectsUnknownNamespaceAndUnregisteredArguments() = runBlocking {
+        val executor = AndroidDynamicToolExecutor { _, _, _, _ -> error("RPC must not be reached") }
+        try {
+            executor.execute(prompt("list_threads", JSONObject(), namespace = "other"))
+            throw AssertionError("Unknown namespace was accepted")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("命名空间"))
+        }
+        try {
+            executor.execute(prompt("list_threads", JSONObject().put("cwd", "/private")))
+            throw AssertionError("Unknown argument was accepted")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("未支持的参数"))
+        }
+    }
+}
