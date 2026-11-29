@@ -112,9 +112,10 @@ internal fun CodexViewModel.submitRunningComposer(draft: ComposerDraft, followUp
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (failure: Exception) {
-            // A retired account/connection may have received the request, but
-            // its late response must not settle a draft or refresh a new owner.
-            if (!owner.current(this@submitRunningComposer)) return@launch
+            // A different account must not receive the previous account's
+            // failure. A lost connection in the same account still needs the
+            // ambiguous-result warning and persisted async-reply receipt.
+            if (owner.account != catalogWarmup.accountRevision.value) return@launch
             val method = if (queue) "thread/queue/add" else "turn/steer"
             if (failure is RpcServerRejection && failure.method == method) outcome = false
             val reason = failure.message ?: "发送失败"
@@ -122,12 +123,12 @@ internal fun CodexViewModel.submitRunningComposer(draft: ComposerDraft, followUp
                 "$reason；发送结果尚未确认，原输入已保留，请先核对当前消息或队列再重试"
             else "$reason；原输入已保留"
             errors.value = errors.value + (key to message)
-            if (queue && dispatched)
+            if (queue && dispatched && owner.current(this@submitRunningComposer))
                 refresh("queue:$thread", "thread/queue/list", JSONObject().put("threadId", thread).put("limit", 100))
         } finally {
             pendingComposerImages.value = pendingComposerImages.value - draft.images.toSet()
             if (queue) loading.value = loading.value - key else steerBusy.value = false
-            if (owner.current(this@submitRunningComposer)) onSettled(outcome)
+            if (owner.account == catalogWarmup.accountRevision.value) onSettled(outcome)
         }
     }
 }
@@ -198,7 +199,7 @@ internal fun CodexViewModel.startQueuedComposer(threadId: String, queuedId: Stri
                     if (activeThread.value == threadId) running.value = true
                 }
             }
-            if (!owner.current(this@startQueuedComposer)) return@launch
+            if (owner.account != catalogWarmup.accountRevision.value) return@launch
             val reason = failure.message ?: "无法启动后续指令"
             val message = if (definite) reason else "$reason；启动结果尚未确认，请核对队列和运行状态，避免重复执行"
             errors.value = errors.value + (key to message)
