@@ -51,6 +51,7 @@ internal fun ConversationTimelineViewport(
     var mode by rememberSaveable { mutableStateOf(ReadingViewportPolicy.Mode.Following) }
     val followTail = mode.followsTail
     var executingScroll by remember { mutableStateOf(false) }
+    var executingCommand by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var userScrolling by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var lastKnownStepCount by rememberSaveable { mutableIntStateOf(0) }
@@ -106,27 +107,34 @@ internal fun ConversationTimelineViewport(
     val currentLogicalCount by rememberUpdatedState(logicalGroups)
     val currentPresentation by rememberUpdatedState(if (contextLoading) null else projection)
     val currentReducedMotion by rememberUpdatedState(reducedMotion)
-    val readNested: (ReplyContentReading.Address, ReplyContentReading.NestedPosition) -> Unit = remember(contentReading) {
-        { address, position ->
+    val readNested: (ReplyContentReading.Address, ReplyContentReading.NestedPosition, Boolean) -> Unit = remember(contentReading) {
+        { address, position, claim ->
             contentReading.captureNested(address, currentPresentation, position)?.let { captured ->
                 val previous = contentAnchor?.takeIf { it.row == captured.row &&
                     it.token.ordinal == captured.token.ordinal && it.prepared === captured.prepared && it.nested != null }
-                mode = ReadingViewportPolicy.Mode.Reading
-                userScrolling = false
-                restoreAnchor = false
-                anchorKey = TimelineDisplayRow.keyFor(address.row, address.ordinal / TimelineReplyPages.BLOCKS_PER_PAGE)
-                anchorRowKey = address.row
-                anchorOffset = 0
-                headingRequest = null
-                headingTarget = null
-                contentAnchor = if (previous == null) captured else captured.copy(
-                    relativeY = previous.relativeY, withinBlock = previous.withinBlock)
+                if (claim || mode == ReadingViewportPolicy.Mode.Reading && previous != null) {
+                    if (claim) {
+                        // A genuine inner drag cancels the current outer command.
+                        // Restoring an inner position never claims reading intent.
+                        executingCommand?.cancel()
+                        mode = ReadingViewportPolicy.Mode.Reading
+                        userScrolling = false
+                        restoreAnchor = false
+                        anchorKey = TimelineDisplayRow.keyFor(address.row, address.ordinal / TimelineReplyPages.BLOCKS_PER_PAGE)
+                        anchorRowKey = address.row
+                        anchorOffset = 0
+                        headingRequest = null
+                        headingTarget = null
+                    }
+                    contentAnchor = if (previous == null) captured else captured.copy(
+                        relativeY = previous.relativeY, withinBlock = previous.withinBlock)
+                }
             }
         }
     }
     val savedNested: (ReplyContentReading.Address, PreparedReplyBlock) -> ReplyContentReading.NestedPosition? = remember(contentReading) {
         { address, block -> contentAnchor?.takeIf { it.row == address.row && it.token.ordinal == address.ordinal &&
-            (it.prepared === block || it.token.fingerprint == block.readingFingerprint && it.token.kind == block.block.kind) }?.nested }
+            it.prepared === block }?.nested }
     }
 
     // Touch input only changes intent. Native MutatorMutex cancels a competing
@@ -168,8 +176,14 @@ internal fun ConversationTimelineViewport(
         // collector. All commands complete here before the next snapshot is read.
         suspend fun execute(block: suspend () -> Unit) {
             executingScroll = true
-            try { kotlinx.coroutines.coroutineScope { launch { block() } } }
-            finally { executingScroll = false }
+            try {
+                kotlinx.coroutines.coroutineScope {
+                    val command = launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { block() }
+                    executingCommand = command
+                    command.start()
+                    command.join()
+                }
+            } finally { executingCommand = null; executingScroll = false }
         }
         snapshotFlow {
             val info = scroll.layoutInfo

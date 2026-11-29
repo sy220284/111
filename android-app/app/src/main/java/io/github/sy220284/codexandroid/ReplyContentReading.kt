@@ -15,7 +15,7 @@ import kotlin.math.roundToInt
 
 internal data class ReplyReadingPageScope(val viewport: ReplyContentReading,
     val rowKey: String, val pageIndex: Int,
-    val readNested: (ReplyContentReading.Address, ReplyContentReading.NestedPosition) -> Unit,
+    val readNested: (ReplyContentReading.Address, ReplyContentReading.NestedPosition, Boolean) -> Unit,
     val savedNested: (ReplyContentReading.Address, PreparedReplyBlock) -> ReplyContentReading.NestedPosition?)
 internal val LocalReplyReadingPage = staticCompositionLocalOf<ReplyReadingPageScope?> { null }
 
@@ -79,34 +79,43 @@ internal class ReplyContentReading {
         private val block: PreparedReplyBlock) {
         private val ordinal = scope.pageIndex * TimelineReplyPages.BLOCKS_PER_PAGE + index
         private val address = Address(scope.rowKey, ordinal)
-        private var top: Float? = null
-        private var height = 0
-        private var textTop: Float? = null
+        private var container: LayoutCoordinates? = null
+        private var textCoordinates: LayoutCoordinates? = null
         private var layout: TextLayoutResult? = null
-        private val rows = linkedMapOf<Int, RowPosition>()
+        private val rows = linkedMapOf<Int, LayoutCoordinates>()
         private val pageKey = TimelineDisplayRow.keyFor(scope.rowKey, scope.pageIndex)
 
         fun position(coordinates: LayoutCoordinates) {
-            top = coordinates.localToRoot(Offset.Zero).y
-            height = coordinates.size.height
+            container = coordinates
             publish()
         }
         fun textPosition(coordinates: LayoutCoordinates) {
-            textTop = coordinates.localToRoot(Offset.Zero).y
+            textCoordinates = coordinates
             publish()
         }
         fun textLayout(value: TextLayoutResult) { layout = value; publish() }
         fun rowPosition(index: Int, coordinates: LayoutCoordinates) {
-            rows[index] = RowPosition(coordinates.localToRoot(Offset.Zero).y, coordinates.size.height)
+            rows[index] = coordinates
             publish()
         }
         fun savedNested(): NestedPosition? = scope.savedNested(address, block)
-        fun nestedReading(position: NestedPosition) = scope.readNested(address, position)
+        fun nestedReading(position: NestedPosition, claim: Boolean) = scope.readNested(address, position, claim)
         private fun publish() {
-            val y = top ?: return
+            val root = container?.takeIf { it.isAttached } ?: return
+            val y = root.localToRoot(Offset.Zero).y
             if (!y.isFinite()) return
-            scope.viewport.measurements[address] = Measurement(this, block, pageKey, y, height,
-                textTop?.takeIf { it.isFinite() }, layout, rows.toMap())
+            // Read all attached coordinates from the same current layout.
+            // Reusing an old absolute text/row origin after an outer scroll
+            // would create a spurious corrective scroll.
+            val textTop = textCoordinates?.takeIf { it.isAttached }?.localToRoot(Offset.Zero)?.y
+            val rowPositions = rows.mapNotNull { (index, coordinates) ->
+                if (!coordinates.isAttached) null else {
+                    val top = coordinates.localToRoot(Offset.Zero).y
+                    if (top.isFinite()) index to RowPosition(top, coordinates.size.height) else null
+                }
+            }.toMap()
+            scope.viewport.measurements[address] = Measurement(this, block, pageKey, y, root.size.height,
+                textTop?.takeIf { it.isFinite() }, layout, rowPositions)
         }
         fun dispose() {
             if (scope.viewport.measurements[address]?.owner === this)
@@ -291,7 +300,7 @@ internal fun rememberNestedReplyReader(node: ReplyContentReading.Node?, count: I
         offset = offset.coerceAtLeast(0)
         if (state.firstVisibleItemIndex != match.ordinal || state.firstVisibleItemScrollOffset != offset)
             state.scrollToItem(match.ordinal, offset)
-        if (node.savedNested() == saved) position()?.let(node::nestedReading)
+        if (node.savedNested() == saved) position()?.let { node.nestedReading(it, false) }
     }
     LaunchedEffect(node, reader, count) {
         if (node == null) return@LaunchedEffect
@@ -300,13 +309,13 @@ internal fun rememberNestedReplyReader(node: ReplyContentReading.Node?, count: I
             state.interactionSource.interactions.collect { event ->
                 if (event is DragInteraction.Start) {
                     owned = true
-                    position()?.let(node::nestedReading)
+                    position()?.let { node.nestedReading(it, true) }
                 }
             }
         }
         snapshotFlow { state.isScrollInProgress }.collect { scrolling ->
             if (!scrolling && owned) {
-                if (node.savedNested() != null) position()?.let(node::nestedReading)
+                if (node.savedNested() != null) position()?.let { node.nestedReading(it, false) }
                 owned = false
             }
         }

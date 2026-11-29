@@ -1331,6 +1331,22 @@ class UiNavigationInstrumentedTest {
                 fragment.assertIsDisplayed()
                 assertTrue("正文变化后阅读锚点偏移", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
             }
+            // Dispose the actual conversation page, revise the reply offscreen,
+            // and return through the real Android navigation stack.
+            rule.onNodeWithContentDescription("打开侧边导航").performClick()
+            rule.onNodeWithTag("nav-settings").performClick()
+            rule.onNodeWithTag("work-route-settings").assertIsDisplayed()
+            val offscreenRevision = original.toMutableList().apply {
+                this[fragmentIndex + 1] = "离开页面期间相邻段落更新"
+                addAll(0, List(19) { "离开页面期间新增 $it" })
+            }.joinToString("\n\n")
+            rule.runOnUiThread { vm.timeline.value = listOf(partial, liveFragment(offscreenRevision)) }
+            pressSystemBack()
+            rule.waitUntil(10_000L) { rule.onNodeWithText("离开页面期间相邻段落更新").isDisplayed() }
+            rule.waitForIdle()
+            fragment.assertIsDisplayed()
+            assertTrue("恢复页面后正文阅读位置偏移", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
+
             rule.runOnUiThread {
                 vm.timeline.value = TimelineEventReducer.reduce("turn/completed", org.json.JSONObject().put("turn",
                     org.json.JSONObject().put("id", "anchor-turn").put("status", "completed")), vm.timeline.value)
@@ -1345,6 +1361,67 @@ class UiNavigationInstrumentedTest {
             assertTrue("回合结束改变了片段阅读位置", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
         } finally {
             rule.runOnUiThread { vm.timeline.value = emptyList(); vm.running.value = false; vm.activeTurn.value = null }
+        }
+    }
+
+    @Test fun nestedTableReadingSurvivesInsertedRowsAndReplyPages() {
+        val vm = (rule.activity.application as CodexApplication).session
+        fun snapshot(prefix: Int, inserted: Int, changedRow: Int?, marker: String): TimelineItem {
+            val source = buildString {
+                repeat(prefix) { append("表格前文 $it\n\n") }
+                append("| 项目 | 状态 |\n| --- | --- |\n")
+                repeat(inserted) { append("| 前置新增行 $it | 新增 |\n") }
+                repeat(80) {
+                    val status = if (it == changedRow) "更新后的可见状态" else "原状态 $it"
+                    append("| 表格阅读锚点 $it | $status |\n")
+                }
+                append("\n")
+                repeat(18) { append("表格后文 $it\n\n") }
+                append(marker)
+            }
+            return TimelineEventReducer.reduce("item/started", JSONObject().put("turnId", "table-turn")
+                .put("item", JSONObject().put("id", "table-reply").put("type", "agentMessage")
+                    .put("text", source).put("phase", "final_answer")), emptyList()).single()
+        }
+        try {
+            rule.runOnUiThread {
+                vm.activeTurn.value = "table-turn"; vm.running.value = true
+                vm.timeline.value = listOf(snapshot(10, 0, null, "表格流式初始末尾"))
+            }
+            val viewport = rule.onNodeWithTag("conversation-timeline", useUnmergedTree = true)
+            rule.waitUntil(10_000L) { rule.onNodeWithText("表格流式初始末尾").isDisplayed() }
+            viewport.performScrollToNode(hasTestTag("message-table-virtual"))
+            val table = rule.onNodeWithTag("message-table-virtual", useUnmergedTree = true)
+            table.assertIsDisplayed().performTouchInput {
+                swipeUp(startY = height * .8f, endY = height * .2f, durationMillis = 500)
+            }
+            rule.waitForIdle()
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            val bounds = table.fetchSemanticsNode().boundsInRoot
+            val row = (1 until 79).first { i ->
+                val node = rule.onNodeWithText("表格阅读锚点 $i")
+                node.isDisplayed() && node.fetchSemanticsNode().boundsInRoot.top >= bounds.top + 1f &&
+                    node.fetchSemanticsNode().boundsInRoot.bottom <= bounds.bottom - 1f &&
+                    rule.onNodeWithText("表格阅读锚点 ${i + 1}").isDisplayed()
+            }
+            val anchor = rule.onNodeWithText("表格阅读锚点 $row")
+            val before = anchor.fetchSemanticsNode().boundsInRoot.top
+            val innerBefore = before - bounds.top
+            rule.runOnUiThread { vm.timeline.value = listOf(snapshot(29, 15, row + 1, "表格流式修订末尾")) }
+            rule.waitUntil(10_000L) {
+                viewport.fetchSemanticsNode().config[TimelinePresentedTail]?.text?.endsWith("表格流式修订末尾") == true &&
+                    rule.onNodeWithText("更新后的可见状态").isDisplayed()
+            }
+            rule.waitForIdle()
+            anchor.assertIsDisplayed()
+            val after = anchor.fetchSemanticsNode().boundsInRoot.top
+            val innerAfter = after - table.fetchSemanticsNode().boundsInRoot.top
+            assertTrue("长表格内部阅读行偏移", kotlin.math.abs(innerBefore - innerAfter) <= 2f)
+            assertTrue("长表格在外层对话中偏移", kotlin.math.abs(before - after) <= 2f)
+            rule.onNodeWithTag("timeline-return-latest").performClick()
+            rule.waitUntil(10_000L) { rule.onNodeWithText("表格流式修订末尾").isDisplayed() }
+        } finally {
+            rule.runOnUiThread { vm.timeline.value = emptyList(); vm.activeTurn.value = null; vm.running.value = false }
         }
     }
 
