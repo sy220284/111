@@ -289,8 +289,15 @@ internal fun rememberNestedReplyReader(node: ReplyContentReading.Node?, count: I
     val currentOffset by rememberUpdatedState(sourceOffset)
     fun position(): ReplyContentReading.NestedPosition? {
         if (count == 0) return null
-        val index = state.firstVisibleItemIndex.coerceIn(0, count - 1)
-        val offset = state.firstVisibleItemScrollOffset
+        val info = state.layoutInfo
+        val item = if (readLines) null else info.visibleItemsInfo.firstOrNull {
+            it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset
+        } ?: if (readLines) null else info.visibleItemsInfo.firstOrNull()
+        val index = (item?.index ?: state.firstVisibleItemIndex).coerceIn(0, count - 1)
+        // Preserve a fully readable row's signed displacement. A negative
+        // scroll offset puts that row below the inner viewport's leading edge.
+        val offset = if (item != null) info.viewportStartOffset - item.offset
+            else state.firstVisibleItemScrollOffset
         val layout = if (readLines) reader.layout(index) else null
         val line = layout?.getLineForVerticalPosition(offset.toFloat())
         val character = if (line != null && layout != null) layout.getLineStart(line) else 0
@@ -310,29 +317,31 @@ internal fun rememberNestedReplyReader(node: ReplyContentReading.Node?, count: I
             offset += layout.getLineTop(layout.getLineForOffset(
                 match.character.coerceIn(0, layout.layoutInput.text.length))).roundToInt()
         }
-        offset = offset.coerceAtLeast(0)
-        if (state.firstVisibleItemIndex != match.ordinal || state.firstVisibleItemScrollOffset != offset)
-            state.scrollToItem(match.ordinal, offset)
+        if (readLines) offset = offset.coerceAtLeast(0)
+        val aligned = if (readLines) {
+            state.firstVisibleItemIndex == match.ordinal && state.firstVisibleItemScrollOffset == offset
+        } else {
+            val info = state.layoutInfo
+            info.visibleItemsInfo.any { it.index == match.ordinal && info.viewportStartOffset - it.offset == offset }
+        }
+        if (!aligned) state.scrollToItem(match.ordinal, offset)
         if (node.savedNested() == saved) position()?.let { node.nestedReading(it, false) }
     }
     LaunchedEffect(node, reader, count) {
         if (node == null) return@LaunchedEffect
-        var owned = false
         launch {
             state.interactionSource.interactions.collect { event ->
                 if (event is DragInteraction.Start) {
                     userOwned = true
-                    owned = true
                     position()?.let { node.nestedReading(it, true) }
                 }
             }
         }
-        snapshotFlow { state.isScrollInProgress }.collect { scrolling ->
-            if (!scrolling && owned) {
-                position()?.let { node.nestedReading(it, false) }
-                owned = false
-            }
-        }
+        // An idle transition between drag and fling is not the final reading
+        // receipt. Observe actual row/line geometry for this user-owned node
+        // and publish every distinct settled position until its content changes.
+        snapshotFlow { if (userOwned && !state.isScrollInProgress) position() else null }
+            .filterNotNull().collect { node.nestedReading(it, false) }
     }
     return reader
 }

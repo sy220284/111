@@ -1445,8 +1445,8 @@ class UiNavigationInstrumentedTest {
             anchor.assertIsDisplayed()
             val after = anchor.fetchSemanticsNode().boundsInRoot.top
             val innerAfter = after - table.fetchSemanticsNode().boundsInRoot.top
-            assertTrue("长表格内部阅读行偏移", kotlin.math.abs(innerBefore - innerAfter) <= 2f)
-            assertTrue("长表格在外层对话中偏移", kotlin.math.abs(before - after) <= 2f)
+            assertTrue("长表格内部阅读行偏移：第 $row 行，$innerBefore -> $innerAfter", kotlin.math.abs(innerBefore - innerAfter) <= 2f)
+            assertTrue("长表格在外层对话中偏移：第 $row 行，$before -> $after", kotlin.math.abs(before - after) <= 2f)
             rule.onNodeWithTag("timeline-return-latest").performClick()
             rule.waitUntil(10_000L) { rule.onNodeWithText("表格流式修订末尾").isDisplayed() }
         } finally {
