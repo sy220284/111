@@ -18,10 +18,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+
+/** The viewport exposes the identity of its applied presentation without copying reply text. */
+internal val TimelinePresentedTail = SemanticsPropertyKey<TimelineItem?>("TimelinePresentedTail")
 
 /** Only the timeline viewport observes high-frequency presentation snapshots. */
 @Composable
@@ -64,7 +69,9 @@ internal fun ConversationTimelineViewport(
     var anchorOffset by rememberSaveable(thread) { mutableIntStateOf(0) }
     var restoreAnchor by remember(thread) { mutableStateOf(!followTail && anchorKey != null) }
     val contentReading = remember(thread) { ReplyContentReading() }
-    var contentAnchor by remember(thread) { mutableStateOf<ReplyContentReading.Anchor?>(null) }
+    var contentAnchor by rememberSaveable(thread, stateSaver = ReplyContentReading.anchorSaver) {
+        mutableStateOf<ReplyContentReading.Anchor?>(null)
+    }
     val mutatingHistory by vm.loading.collectProjection {
         "threadFork:$thread" in it || "threadRevert:$thread" in it
     }
@@ -255,7 +262,7 @@ internal fun ConversationTimelineViewport(
                         // A new layout cannot silently replace the user-owned anchor.
                         return@collect
                     }
-                    if (contentAnchor != null && destination == null) contentAnchor = null
+                    if (contentAnchor != null && destination == null && measured) contentAnchor = null
                     if ((sample.restore || sample.anchor != null && sample.directAnchor < 0) &&
                         sample.replacementAnchor >= 0 && measured) {
                         val replacement = sample.replacementAnchor
@@ -361,7 +368,8 @@ internal fun ConversationTimelineViewport(
                 }
             }
         } else LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().testTag("conversation-timeline")
-            .onGloballyPositioned(contentReading::viewportPosition), contentPadding = PaddingValues(16.dp),
+            .onGloballyPositioned(contentReading::viewportPosition)
+            .semantics { this[TimelinePresentedTail] = currentTail }, contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (olderPageVisible) item(key = "timeline-older-pages") {
                 CodexSecondaryButton(

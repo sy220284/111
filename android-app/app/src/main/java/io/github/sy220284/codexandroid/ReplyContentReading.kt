@@ -1,6 +1,7 @@
 package io.github.sy220284.codexandroid
 
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.text.TextLayoutResult
@@ -14,11 +15,44 @@ internal val LocalReplyReadingPage = staticCompositionLocalOf<ReplyReadingPageSc
 internal class ReplyContentReading {
     data class Address(val row: String, val ordinal: Int)
     data class Anchor(val row: String, val token: ReplyContentAnchorPolicy.Token,
-        val originalVisible: String, val relativeY: Float, val withinBlock: Float, val prepared: PreparedReplyBlock)
+        val relativeY: Float, val withinBlock: Float)
     data class Destination(val index: Int, val pageKey: String, val measurement: Float?,
         val receipt: Measurement?, val mapped: Anchor)
     internal data class Measurement(val owner: Node, val block: PreparedReplyBlock,
         val pageKey: String, val top: Float, val height: Int, val layout: TextLayoutResult?)
+    companion object {
+        val anchorSaver = listSaver<Anchor?, Any>(
+            save = { a -> if (a == null) emptyList() else listOf(a.row, a.token.kind, a.token.fingerprint, a.token.ordinal,
+                a.token.character, a.token.line, a.token.before, a.token.after,
+                a.token.previous != null, a.token.previous ?: 0,
+                a.token.next != null, a.token.next ?: 0, a.relativeY, a.withinBlock) },
+            restore = { v -> if (v.isEmpty()) null else Anchor(v[0] as String, ReplyContentAnchorPolicy.Token(v[1] as String,
+                v[2] as Int, v[3] as Int, v[4] as Int, v[5] as Boolean, v[6] as String, v[7] as String,
+                (v[9] as Int).takeIf { v[8] as Boolean }, (v[11] as Int).takeIf { v[10] as Boolean }),
+                v[12] as Float, v[13] as Float) }
+        )
+    }
+    private data class BlockRange(val first: Int, val count: Int, val presentation: TimelinePresentation) {
+        fun at(ordinal: Int): PreparedReplyBlock = presentation.displayRows[
+            first + ordinal / TimelineReplyPages.BLOCKS_PER_PAGE].page!!.blocks[
+            ordinal % TimelineReplyPages.BLOCKS_PER_PAGE]
+    }
+    private fun range(row: String, presentation: TimelinePresentation): BlockRange? {
+        val first = presentation.displayIndex(row)
+        if (first < 0 || presentation.displayRows[first].page == null) return null
+        var low = 0
+        var high = presentation.displayRows.size - first
+        while (low + 1 < high) {
+            val mid = low + (high - low) / 2
+            if (presentation.displayIndex(TimelineDisplayRow.keyFor(row, mid)) >= 0) low = mid else high = mid
+        }
+        val last = presentation.displayRows[first + low].page ?: return null
+        return BlockRange(first, low * TimelineReplyPages.BLOCKS_PER_PAGE + last.blocks.size, presentation)
+    }
+    private var cachedPresentation: TimelinePresentation? = null
+    private var cachedToken: Anchor? = null
+    private var cachedMatch: ReplyContentAnchorPolicy.Match? = null
+    private var cachedRange: BlockRange? = null
     private val measurements = mutableStateMapOf<Address, Measurement>()
     private var viewportTop by mutableFloatStateOf(0f)
     private var viewportHeight by mutableIntStateOf(0)
@@ -54,13 +88,6 @@ internal class ReplyContentReading {
         }
     }
 
-    private fun blockAt(presentation: TimelinePresentation, row: String, ordinal: Int): PreparedReplyBlock? {
-        if (ordinal < 0) return null
-        val page = presentation.displayRows.getOrNull(presentation.displayIndex(
-            TimelineDisplayRow.keyFor(row, ordinal / TimelineReplyPages.BLOCKS_PER_PAGE))) ?: return null
-        return page.page?.blocks?.getOrNull(ordinal % TimelineReplyPages.BLOCKS_PER_PAGE)
-    }
-
     fun capture(pageKey: String?, presentation: TimelinePresentation?): Anchor? {
         if (pageKey == null || viewportHeight <= 0 || presentation == null) return null
         val page = presentation.displayRows.getOrNull(presentation.displayIndex(pageKey)) ?: return null
@@ -81,44 +108,25 @@ internal class ReplyContentReading {
         val line = layout?.let { it.getLineForVerticalPosition(inside) }
         val offset = if (layout != null && line != null) layout.getLineStart(line) else 0
         val y = measured.top + if (layout != null && line != null) layout.getLineTop(line) else inside
-        return Anchor(page.row.key,
-            ReplyContentAnchorPolicy.Token(measured.block.block, ordinal, offset, line != null,
-                blockAt(presentation, page.row.key, ordinal - 1)?.block, blockAt(presentation, page.row.key, ordinal + 1)?.block),
-            layout?.layoutInput?.text?.text ?: ReplyContentAnchorPolicy.displayed(measured.block),
-            y - viewportTop, inside, measured.block)
+        val range = range(page.row.key, presentation) ?: return null
+        return Anchor(page.row.key, ReplyContentAnchorPolicy.token(range.count, range::at,
+            ordinal, offset, line != null, layout?.layoutInput?.text?.text
+                ?: ReplyContentAnchorPolicy.displayed(measured.block)), y - viewportTop, inside)
     }
 
     fun destination(anchor: Anchor, presentation: TimelinePresentation?): Destination? {
         if (presentation == null) return null
-        val first = presentation.displayIndex(anchor.row)
-        if (first < 0) return null
-        val firstPage = presentation.displayRows[first].page ?: return null
-        val blockLimit = TimelineReplyPages.BLOCKS_PER_PAGE
-        // Find the last physical page by its indexed continuation key. The
-        // stable-page path does not traverse accumulated reply content.
-        val oldPageIndex = anchor.token.ordinal / blockLimit
-        val oldBlockIndex = anchor.token.ordinal % blockLimit
-        val oldPageKey = TimelineDisplayRow.keyFor(anchor.row, oldPageIndex)
-        val oldIndex = presentation.displayIndex(oldPageKey)
-        val oldBlock = presentation.displayRows.getOrNull(oldIndex)?.page?.blocks?.getOrNull(oldBlockIndex)
-        val match = if (oldBlock === anchor.prepared ||
-            (oldBlock != null && oldBlock.block == anchor.token.block &&
-                blockAt(presentation, anchor.row, anchor.token.ordinal - 1)?.block == anchor.token.before &&
-                blockAt(presentation, anchor.row, anchor.token.ordinal + 1)?.block == anchor.token.after)) {
-            ReplyContentAnchorPolicy.Match(anchor.token.ordinal, anchor.token.character, anchor.token.line)
-        } else {
-            var last = first
-            while (last + 1 < presentation.displayRows.size &&
-                !presentation.displayRows[last].lastPage) last++
-            val lastPage = presentation.displayRows[last].page ?: firstPage
-            val count = (last - first) * blockLimit + lastPage.blocks.size
-            ReplyContentAnchorPolicy.resolve(anchor.token, count, { ordinal ->
-                presentation.displayRows[first + ordinal / blockLimit].page!!.blocks[ordinal % blockLimit]
-            }, anchor.originalVisible) ?: return null
+        if (cachedPresentation !== presentation || cachedToken != anchor) {
+            cachedPresentation = presentation
+            cachedToken = anchor
+            cachedRange = range(anchor.row, presentation)
+            cachedMatch = cachedRange?.let { ReplyContentAnchorPolicy.resolve(anchor.token, it.count, it::at) }
         }
-        val index = first + match.ordinal / blockLimit
+        val range = cachedRange ?: return null
+        val match = cachedMatch ?: return null
+        val index = range.first + match.ordinal / TimelineReplyPages.BLOCKS_PER_PAGE
         val page = presentation.displayRows[index]
-        val block = page.page?.blocks?.getOrNull(match.ordinal % blockLimit) ?: return null
+        val block = range.at(match.ordinal)
         val measured = measurements[Address(anchor.row, match.ordinal)]
             ?.takeIf { it.block == block && it.pageKey == page.key }
         val y = measured?.let {
@@ -126,14 +134,12 @@ internal class ReplyContentReading {
             val local = if (match.line && layout != null) {
                 val offset = match.character.coerceIn(0, layout.layoutInput.text.length)
                 layout.getLineTop(layout.getLineForOffset(offset))
-            } else if (match.line) 0f else anchor.withinBlock.coerceIn(0f, it.height.toFloat())
+            } else anchor.withinBlock.coerceIn(0f, it.height.toFloat())
             it.top + local - viewportTop - anchor.relativeY
         }
-        val mapped = if (anchor.prepared === block && anchor.token.ordinal == match.ordinal &&
-            anchor.token.character == match.character && anchor.token.line == match.line) anchor
-        else anchor.copy(token = ReplyContentAnchorPolicy.Token(block.block, match.ordinal, match.character, match.line,
-            blockAt(presentation, anchor.row, match.ordinal - 1)?.block, blockAt(presentation, anchor.row, match.ordinal + 1)?.block),
-            originalVisible = ReplyContentAnchorPolicy.displayed(block), prepared = block)
+        val updated = ReplyContentAnchorPolicy.token(range.count, range::at, match.ordinal,
+            match.character, match.line)
+        val mapped = if (updated == anchor.token) anchor else anchor.copy(token = updated)
         return Destination(index, page.key, y, measured, mapped)
     }
 }

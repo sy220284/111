@@ -5,32 +5,43 @@ import org.junit.Test
 
 class ReplyContentAnchorPolicyTest {
     private fun p(text: String) = PreparedReplyBlock.prepare(MessageBlock("paragraph", text))
-    private fun locate(text: String, index: Int, values: List<PreparedReplyBlock>): ReplyContentAnchorPolicy.Match? =
-        ReplyContentAnchorPolicy.resolve(ReplyContentAnchorPolicy.Token(MessageBlock("paragraph", text), index, 0, true),
-            values.size, values::get, text)
+    private fun token(values: List<PreparedReplyBlock>, index: Int, character: Int = 0) =
+        ReplyContentAnchorPolicy.token(values.size, values::get, index, character, true)
+    private fun locate(token: ReplyContentAnchorPolicy.Token, values: List<PreparedReplyBlock>) =
+        ReplyContentAnchorPolicy.resolve(token, values.size, values::get)
 
     @Test fun insertionAndDeletionCrossPageBoundariesWithoutMovingTheReadingContent() {
         val blocks = (0..80).map { p("正文 $it") }
+        val anchor = token(blocks, 40)
         val insertion = List(27) { p("前置新增 $it") }
-        assertEquals(67, locate("正文 40", 40, insertion + blocks)?.ordinal)
-        assertEquals(15, locate("正文 40", 40, blocks.drop(25))?.ordinal)
-        assertEquals(40, locate("正文 40", 40, blocks + p("后续"))?.ordinal)
+        assertEquals(67, locate(anchor, insertion + blocks)?.ordinal)
+        assertEquals(15, locate(anchor, blocks.drop(25))?.ordinal)
+        assertEquals(40, locate(anchor, blocks + p("后续"))?.ordinal)
     }
     @Test fun rawTailBecomingParsedParagraphsKeepsTheVisibleLine() {
         val raw = "第一段\n\n正在阅读的句子\n\n下一段"
-        val token = ReplyContentAnchorPolicy.Token(MessageBlock("stream-tail", raw), 0, raw.indexOf("正在"), true)
+        val original = listOf(PreparedReplyBlock.tail(raw))
+        val anchor = token(original, 0, raw.indexOf("正在"))
         val blocks = listOf(p("第一段"), p("正在阅读的句子"), p("下一段"))
-        assertEquals(ReplyContentAnchorPolicy.Match(1, 0, true),
-            ReplyContentAnchorPolicy.resolve(token, blocks.size, blocks::get, raw))
+        assertEquals(ReplyContentAnchorPolicy.Match(1, 0, true), locate(anchor, blocks))
     }
-    @Test fun repeatedParagraphUsesItsActualNeighborsAfterInsertion() {
-        val original = listOf(p("开头"), p("重复"), p("阅读后文"))
-        val token = ReplyContentAnchorPolicy.Token(original[1].block, 1, 0, true, original[0].block, original[2].block)
-        val changed = listOf(p("插入"), p("重复"), p("无关")) + original
-        assertEquals(4, ReplyContentAnchorPolicy.resolve(token, changed.size, changed::get, "重复")?.ordinal)
+    @Test fun repeatedParagraphUsesNeighborIdentityInsteadOfOldPagePosition() {
+        val old = listOf(p("甲"), p("重复内容"), p("乙"), p("丙"), p("重复内容"), p("丁"))
+        val anchor = token(old, 4)
+        val revised = listOf(p("甲"), p("重复内容"), p("乙"), p("额外"), p("重复内容"),
+            p("丙"), p("重复内容"), p("丁"))
+        assertEquals(6, locate(anchor, revised)?.ordinal)
+    }
+    @Test fun insertedTextInsideSameBlockPreservesCharacter() {
+        val old = listOf(p("前文内容相当明确，正在阅读的关键句还有后续文字。"))
+        val anchor = token(old, 0, 10)
+        val added = "额外插入前文"
+        assertEquals(10 + added.length, locate(anchor, listOf(p(added + old[0].block.text)))?.character)
     }
     @Test fun removedTextUsesNearestContentWithinTheSameReply() {
-        assertEquals(2, locate("已删除", 8, listOf(p("甲"), p("乙"), p("丙")))?.ordinal)
-        assertNull(locate("已删除", 8, emptyList()))
+        val old = List(9) { p("已删除 $it") }
+        val anchor = token(old, 8)
+        assertEquals(2, locate(anchor, listOf(p("甲"), p("乙"), p("丙")))?.ordinal)
+        assertNull(locate(anchor, emptyList()))
     }
 }

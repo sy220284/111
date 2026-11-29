@@ -291,9 +291,9 @@ internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
                     "bullet" -> Row(Modifier.fillMaxWidth().padding(start = (block.level * 12).dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(block.label, color = Ink.muted)
-                        Text(replyInline(block.text), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        Text(replyInline(block.text), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
                     }
-                    "quote" -> MessageQuote(block)
+                    "quote" -> MessageQuote(block, reportText)
                     "stream-tail" -> Text(block.text, style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
                     else -> Text(replyInline(block.text), style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
                 }
@@ -348,12 +348,12 @@ private fun MessageCodeBlock(block: MessageBlock) {
 }
 
 @Composable
-private fun MessageQuote(block: MessageBlock) {
+private fun MessageQuote(block: MessageBlock, reportText: (TextLayoutResult) -> Unit) {
     val copy = rememberConversationCopy()
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
         Box(Modifier.fillMaxHeight().width(3.dp).background(Ink.border, RoundedCornerShape(2.dp)))
         Text(replyInline(block.text), Modifier.padding(start = 12.dp).weight(1f),
-            color = Ink.muted, style = MaterialTheme.typography.bodyMedium)
+            color = Ink.muted, style = MaterialTheme.typography.bodyMedium, onTextLayout = reportText)
         DisableSelection {
             CodexIconAction(onClick = { copy(block.text, CopyContentFormat.Literal) },
                 modifier = Modifier.size(48.dp).testTag("message-quote-copy")) {

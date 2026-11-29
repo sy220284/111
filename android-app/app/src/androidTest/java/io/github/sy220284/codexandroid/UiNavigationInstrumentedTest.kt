@@ -1155,10 +1155,13 @@ class UiNavigationInstrumentedTest {
         val history = (0 until 32).map { i ->
             TimelineItem("motion-regression-$i", "agentMessage", "动画历史 $i", "completed", turnId = "motion-$i")
         }
-        val tail = TimelineItem("motion-regression-tail", "agentMessage", "动画流式正文", "inProgress", turnId = "motion-live")
+        val tail = TimelineEventReducer.reduce("item/started", JSONObject().put("turnId", "motion-live")
+            .put("item", JSONObject().put("id", "motion-regression-tail").put("type", "agentMessage")
+                .put("text", "动画流式正文").put("phase", "final_answer")), emptyList()).single()
         try {
             rule.runOnUiThread {
                 UiPreferences.setReducedMotion(false)
+                vm.activeTurn.value = "motion-live"; vm.running.value = true
                 vm.timeline.value = history + tail
             }
             rule.waitUntil(10_000L) { rule.onNodeWithText("动画流式正文").isDisplayed() }
@@ -1187,13 +1190,20 @@ class UiNavigationInstrumentedTest {
                 }
             }
             assertTrue("未实际进入返回动画中间帧", moving)
-            rule.runOnUiThread { vm.timeline.value = history + tail.copy(text = "动画期间最终成果", status = "completed") }
+            rule.runOnUiThread {
+                vm.timeline.value = TimelineEventReducer.reduce("item/completed", JSONObject().put("turnId", "motion-live")
+                    .put("item", JSONObject().put("id", "motion-regression-tail").put("type", "agentMessage")
+                        .put("text", "动画期间最终成果").put("phase", "final_answer")), vm.timeline.value)
+                vm.timeline.value = TimelineEventReducer.reduce("turn/completed", JSONObject().put("turn",
+                    JSONObject().put("id", "motion-live").put("status", "completed")), vm.timeline.value)
+                vm.running.value = false; vm.activeTurn.value = null
+            }
             rule.mainClock.autoAdvance = true
             rule.waitUntil(15_000L) { rule.onNodeWithText("动画期间最终成果").isDisplayed() }
             rule.onNodeWithText("动画期间最终成果").assertIsDisplayed()
         } finally {
             rule.mainClock.autoAdvance = true
-            rule.runOnUiThread { UiPreferences.setReducedMotion(originalMotion); vm.timeline.value = emptyList() }
+            rule.runOnUiThread { UiPreferences.setReducedMotion(originalMotion); vm.timeline.value = emptyList(); vm.running.value = false; vm.activeTurn.value = null }
         }
     }
 
@@ -1227,12 +1237,18 @@ class UiNavigationInstrumentedTest {
             val reading = rule.onNodeWithText(visible)
             reading.assertIsDisplayed()
             val before = reading.fetchSemanticsNode().boundsInRoot.top
+            fun waitForPresentedTail(suffix: String) {
+                rule.waitUntil(10_000L) {
+                    viewport.fetchSemanticsNode().config[TimelinePresentedTail]?.text?.endsWith(suffix) == true
+                }
+                rule.waitForIdle()
+            }
             repeat(12) { n ->
                 rule.runOnUiThread {
                     vm.timeline.value = TimelineEventReducer.reduce("item/agentMessage/delta", JSONObject()
                         .put("turnId", "scroll-live").put("itemId", "scroll-tail").put("delta", "增量内容 $n\n\n"), vm.timeline.value)
                 }
-                rule.waitForIdle()
+                waitForPresentedTail("增量内容 $n\n\n")
                 reading.assertIsDisplayed()
                 assertTrue("逐次追加后历史位置偏移", kotlin.math.abs(reading.fetchSemanticsNode().boundsInRoot.top - before) <= 2f)
             }
@@ -1292,7 +1308,7 @@ class UiNavigationInstrumentedTest {
                     vm.timeline.value = TimelineEventReducer.reduce("item/agentMessage/delta", JSONObject()
                         .put("turnId", "anchor-turn").put("itemId", "anchor-final").put("delta", "\n\n活动正文追加 $delta\n\n"), vm.timeline.value)
                 }
-                rule.waitForIdle()
+                waitForPresentedTail("活动正文追加 $delta\n\n")
                 fragment.assertIsDisplayed()
                 assertTrue("阅读活动正文时追加偏移", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
             }
@@ -1309,9 +1325,10 @@ class UiNavigationInstrumentedTest {
                 }.joinToString("\n\n") + (0 until 12).joinToString("") { "\n\n活动正文追加 $it" }
                 rule.runOnUiThread { vm.timeline.value = listOf(partial, liveFragment(changed)) }
                 rule.waitUntil(10_000L) {
-                    rule.onNodeWithText("相邻段落已更新 $revision").isDisplayed() && fragment.isDisplayed() &&
-                        kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f
+                    rule.onNodeWithText("相邻段落已更新 $revision").isDisplayed()
                 }
+                rule.waitForIdle()
+                fragment.assertIsDisplayed()
                 assertTrue("正文变化后阅读锚点偏移", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
             }
             rule.runOnUiThread {
@@ -1321,9 +1338,9 @@ class UiNavigationInstrumentedTest {
                 vm.activeTurn.value = null
             }
             rule.waitUntil(10_000L) {
-                rule.onNodeWithTag("reply-outline").isDisplayed() && fragment.isDisplayed() &&
-                    kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f
+                rule.onNodeWithTag("reply-outline").isDisplayed()
             }
+            rule.waitForIdle()
             fragment.assertIsDisplayed()
             assertTrue("回合结束改变了片段阅读位置", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
         } finally {
