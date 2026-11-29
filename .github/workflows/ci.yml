@@ -603,7 +603,7 @@ jobs:
 
   build:
     needs: [plan, native, runtime-arm64]
-    if: needs.plan.outputs.run_package == 'true' && needs.native.result == 'success' && needs.runtime-arm64.result == 'success'
+    if: always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package == 'true' && needs.native.result == 'success' && needs.runtime-arm64.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -721,7 +721,7 @@ jobs:
   runtime-test:
     name: Android ${{ needs.plan.outputs.device_release }} (API ${{ needs.plan.outputs.device_api }}) 真实内核及异常恢复验收（x86_64）
     needs: [plan, native, runtime-x86]
-    if: needs.native.result == 'success' && needs.runtime-x86.result == 'success' && needs.plan.outputs.run_runtime == 'true'
+    if: always() && !cancelled() && needs.plan.result == 'success' && needs.native.result == 'success' && needs.runtime-x86.result == 'success' && needs.plan.outputs.run_runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -802,7 +802,7 @@ jobs:
     name: ARM64 手机安装包二次核验
     needs: [plan, build]
     # Independent integrity verification; the final gate still requires runtime when selected.
-    if: needs.build.result == 'success' && needs.plan.outputs.run_package == 'true'
+    if: always() && !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.run_package == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

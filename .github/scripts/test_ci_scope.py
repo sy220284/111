@@ -35,6 +35,21 @@ class UnifiedScopeTests(unittest.TestCase):
         self.assertIn("needs: [plan, native, runtime-x86]", runtime)
         self.assertIn("needs: [plan, build]", verify_apk)
         self.assertNotIn("needs.runtime-test", verify_apk)
+    def test_package_and_runtime_do_not_inherit_unrelated_skipped_ancestors(self):
+        ci = (W / "ci.yml").read_text()
+        # GitHub's implicit success() also examines transitive dependencies.
+        # Partial acceptance may intentionally skip static/preflight jobs.
+        # The three consumers must instead require their direct dependencies.
+        for job, requirements in (
+            ("build", ("needs.native.result == 'success'", "needs.runtime-arm64.result == 'success'", "needs.plan.outputs.run_package == 'true'")),
+            ("runtime-test", ("needs.native.result == 'success'", "needs.runtime-x86.result == 'success'", "needs.plan.outputs.run_runtime == 'true'")),
+            ("verify-apk", ("needs.build.result == 'success'", "needs.plan.outputs.run_package == 'true'")),
+        ):
+            block = ci.split("\n  " + job + ":\n", 1)[1]
+            condition = next(line.strip() for line in block.splitlines() if line.startswith("    if:"))
+            for requirement in ("always()", "!cancelled()", "needs.plan.result == 'success'", *requirements):
+                self.assertIn(requirement, condition, job)
+
     def test_ui_emulator_reads_the_physical_baseline_before_device_tests(self):
         ci = (W / "ci.yml").read_text()
         ui = ci.split("\n  ui-emulator:", 1)[1].split("\n  ui-collect:", 1)[0]

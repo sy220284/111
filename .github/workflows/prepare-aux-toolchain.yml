@@ -85,21 +85,27 @@ jobs:
             EXTRA+=("JAVA_HOME=$JAVA_HOME" "RUNNER_TEMP=$RUNNER_TEMP")
           fi
           bash tools/dev/run-without-network.sh "${EXTRA[@]}" python3 tools/dev/auxiliary.py verify "$HOST_GROUP" "$COMPONENT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: ./.github/actions/publish-toolchain-shards
         if: steps.restore.outputs.reused != 'true'
-        id: upload-component
+        id: upload-shards
         with:
-          name: 111-toolchain-${{ inputs.group }}
-          path: ${{ runner.temp }}/bundles/${{ inputs.group }}/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 90
+          bundles: ${{ runner.temp }}/bundles
+          components: ${{ inputs.group }}
+      - name: 汇集原组件清单与摘要
+        if: steps.restore.outputs.reused != 'true'
+        env:
+          HOST_GROUP: ${{ inputs.group }}
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/bundles/$HOST_GROUP/manifest.json" "$RUNNER_TEMP/$HOST_GROUP.manifest.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.restore.outputs.reused != 'true'
         id: upload-pins
         with:
           name: 111-toolchain-${{ inputs.group }}-manifest-pins-${{ needs.fingerprint.outputs.key }}
-          path: ${{ runner.temp }}/${{ inputs.group }}.sha256
+          path: |
+            ${{ runner.temp }}/${{ inputs.group }}.sha256
+            ${{ runner.temp }}/${{ inputs.group }}.manifest.json
           if-no-files-found: error
           retention-days: 90
       - name: 交付固定产物编号与输入指纹
@@ -108,9 +114,9 @@ jobs:
         env:
           HOST_GROUP: ${{ inputs.group }}
           HOST_KEY: ${{ needs.fingerprint.outputs.key }}
-          ID_COMPONENT: ${{ steps.upload-component.outputs.artifact-id }}
+          SHARD_IDS: ${{ steps.upload-shards.outputs.ids }}
           ID_PINS: ${{ steps.upload-pins.outputs.artifact-id }}
         run: |
           set -euo pipefail
-          python3 tools/dev/ci_host.py emit --group "$HOST_GROUP" --key "$HOST_KEY" --ids \
-            "111-toolchain-$HOST_GROUP=$ID_COMPONENT" "111-toolchain-$HOST_GROUP-manifest-pins-$HOST_KEY=$ID_PINS"
+          python3 tools/dev/ci_host.py emit --group "$HOST_GROUP" --key "$HOST_KEY" --shard-ids "$SHARD_IDS" --ids \
+            "111-toolchain-$HOST_GROUP-manifest-pins-$HOST_KEY=$ID_PINS"

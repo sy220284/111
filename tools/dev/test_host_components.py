@@ -139,5 +139,127 @@ class HostComponentTests(unittest.TestCase):
         with patch("host_components.api",side_effect=responses):
             with self.assertRaisesRegex(ValueError,"not accepted"):
                 reviewed_artifacts(7,["jdk"])
+    def test_sharded_download_resumes_and_installs_from_the_same_verified_parts(self):
+        import os
+        import shutil
+        from host_components import materialize, part_artifact, pins_base
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            source=root/"source"
+            source.mkdir()
+            payload=os.urandom(4096)
+            (source/"kernel").write_bytes(payload)
+            packed=root/"packed"
+            head="b"*40
+            with patch.object(bundle,"PART_SIZE",1024):
+                pin=bundle.pack("emulator",source,packed,head)
+                manifest=bundle.load_manifest(packed,"emulator",pin)
+                pins=root/(pins_base("emulator")+"-"+"a"*64)
+                pins.mkdir()
+                shutil.copyfile(packed/"manifest.json",pins/"emulator.manifest.json")
+                (pins/"emulator.sha256").write_text(pin)
+                rows={}
+                for i,spec in enumerate(manifest["parts"]):
+                    name=part_artifact("emulator",i)
+                    rows[name]=name
+                    (root/name).mkdir()
+                    shutil.copyfile(packed/spec["name"],root/name/spec["name"])
+                requested=[]
+                def fetch(row,dest,spec):
+                    requested.append(row)
+                    if len(requested)==2:
+                        raise OSError("interrupted transfer")
+                    dest.mkdir()
+                    shutil.copyfile(root/row/spec["name"],dest/spec["name"])
+
+                resumed=root/"resume"
+                with patch("host_components.download_artifact",side_effect=fetch):
+                    with self.assertRaisesRegex(OSError,"interrupted"):
+                        materialize("emulator",pins,head,pin,rows,resumed)
+                    materialize("emulator",pins,head,pin,rows,resumed)
+                    self.assertEqual(requested.count(part_artifact("emulator",0)),1)
+                    self.assertEqual(requested.count(part_artifact("emulator",1)),2)
+                    (resumed/"payload.000").write_bytes(b"corrupt")
+                    materialize("emulator",pins,head,pin,rows,resumed)
+                    self.assertEqual(requested.count(part_artifact("emulator",0)),2)
+                    with self.assertRaisesRegex(ValueError,"does not match manifest"):
+                        materialize("emulator",pins,head,pin,dict(list(rows.items())[:-1]),root/"missing")
+                targets=install(root/"installed",root,root,head,["emulator"])
+                self.assertEqual((pathlib.Path(targets["emulator"])/"kernel").read_bytes(),payload)
+
+    def test_single_shard_zip_checks_metadata_and_payload_shape(self):
+        import zipfile
+        import shutil
+        from host_components import download_artifact
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            archive=root/"input.zip"
+            with zipfile.ZipFile(archive,"w") as z:
+                z.writestr("payload.000",b"test")
+            row={"name":"111-toolchain-emulator-part-000","id":1,
+                 "size_in_bytes":archive.stat().st_size,"digest":"sha256:"+bundle.digest(archive)}
+            with patch("host_components.download",side_effect=lambda endpoint,dest,size: shutil.copyfile(archive,dest)):
+                download_artifact(row,root/"good",{"name":"payload.000","size":4})
+                self.assertEqual((root/"good/payload.000").read_bytes(),b"test")
+                with self.assertRaisesRegex(ValueError,"unexpected data"):
+                    download_artifact(row,root/"wrong",{"name":"payload.001","size":4})
+                row["digest"]="sha256:"+"0"*64
+                with self.assertRaisesRegex(ValueError,"ZIP digest mismatch"):
+                    download_artifact(row,root/"untrusted",{"name":"payload.000","size":4})
+
+    def test_shard_names_reject_mixed_or_gapped_artifacts(self):
+        from host_components import component_artifact_names, validate_artifact
+        names=[f"111-toolchain-emulator-part-{i:03}" for i in range(3)]
+        self.assertEqual(component_artifact_names("emulator",reversed(names)),names)
+        with self.assertRaisesRegex(ValueError,"mixed whole and split"):
+            component_artifact_names("emulator",names+["111-toolchain-emulator"])
+        with self.assertRaisesRegex(ValueError,"missing or unordered"):
+            component_artifact_names("emulator",names[::2])
+        from host_components import timestamp
+        now=timestamp("2026-11-26T00:00:00Z")
+        row={"id":1,"size_in_bytes":512*1024**2+1,"digest":"sha256:"+"a"*64,
+             "created_at":"2026-11-26T00:00:00Z","expired":False}
+        with self.assertRaisesRegex(ValueError,"transport limit"):
+            validate_artifact(names[0],row,(now,now))
+
+    @unittest.skipUnless(__import__("shutil").which("node"), "Node is required for the upload action")
+    def test_upload_action_uses_one_zip_per_part_and_collects_immutable_ids(self):
+        import json
+        import os
+        import subprocess
+        uploader=pathlib.Path(__file__).resolve().parents[2]/".github/actions/publish-toolchain-shards/uploader/index.js"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            fake=root/".toolchain-upload-action/dist/upload/index.js"
+            fake.parent.mkdir(parents=True)
+            fake.write_text(r"""
+const fs=require('node:fs')
+const e=process.env
+if(e.INPUT_ARCHIVE!=='true'||e['INPUT_COMPRESSION-LEVEL']!=='0')process.exit(7)
+let index=Number(e.INPUT_NAME.slice(-3))
+let payload=fs.readFileSync(e.INPUT_PATH,'utf8')
+if(payload!==String(index))process.exit(8)
+fs.appendFileSync(e.GITHUB_OUTPUT,'artifact-id<<delimiter\n'+String(index+280)+'\ndelimiter\n')
+""")
+            folder=root/"emulator"
+            folder.mkdir()
+            parts=[]
+            for index in range(3):
+                filename=f"payload.{index:03}"
+                (folder/filename).write_text(str(index))
+                parts.append({"name":filename,"size":1})
+            (folder/"manifest.json").write_text(json.dumps({"schema":1,"component":"emulator","parts":parts}))
+            output=root/"output"
+            env={**os.environ,"GITHUB_WORKSPACE":tmp,"RUNNER_TEMP":tmp,"GITHUB_OUTPUT":str(output),
+                 "TOOLCHAIN_COMPONENTS":"emulator","TOOLCHAIN_BUNDLES":tmp}
+            subprocess.run(["node",str(uploader)],env=env,check=True)
+            self.assertEqual(json.loads(output.read_text().split("=",1)[1]),
+                             {f"111-toolchain-emulator-part-{i:03}":280+i for i in range(3)})
+            output.unlink()
+            (folder/"payload.001").write_text("changed")
+            failure=subprocess.run(["node",str(uploader)],env=env,capture_output=True,text=True)
+            self.assertNotEqual(failure.returncode,0)
+            self.assertFalse(output.exists())
+
 if __name__=="__main__":
     unittest.main()

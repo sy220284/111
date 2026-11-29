@@ -1,0 +1,27 @@
+name: 发布 111 工具链独立分片
+description: Upload existing verified bundle parts as independently downloadable artifacts.
+inputs:
+  bundles:
+    required: true
+    description: Component bundle directory
+  components:
+    required: true
+    description: Space-separated components
+outputs:
+  ids:
+    value: ${{ steps.publish.outputs.ids }}
+    description: JSON artifact name to immutable ID mapping
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: actions/upload-artifact
+        ref: cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        path: .toolchain-upload-action
+        persist-credentials: false
+    - id: publish
+      uses: ./.github/actions/publish-toolchain-shards/uploader
+      env:
+        TOOLCHAIN_BUNDLES: ${{ inputs.bundles }}
+        TOOLCHAIN_COMPONENTS: ${{ inputs.components }}
