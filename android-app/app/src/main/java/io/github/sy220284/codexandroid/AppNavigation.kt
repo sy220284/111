@@ -310,7 +310,7 @@ fun CodexShell(vm: CodexViewModel) {
         } else goBack()
     }
 
-    Box(Modifier.fillMaxSize().background(Ink.canvas)) {
+    Box(Modifier.fillMaxSize()) {
         val content: @Composable () -> Unit = {
             Scaffold(
                 modifier = Modifier.testTag("work-shell")

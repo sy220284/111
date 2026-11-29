@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,6 +31,45 @@ import org.junit.Test
 /** 实际模拟器验证：详情不挤动列表、可关闭，上下文菜单能完成所选动作。 */
 class CodexInteractionComponentsInstrumentedTest {
     @org.junit.Before fun prepareAuditTheme() = applyAuditTheme()
+
+    @Test fun sharedThemePaintsActualCanvasInBothModes() {
+        val original = UiPreferences.themeMode.value
+        try {
+            rule.setContent {
+                CodexTheme { Box(Modifier.width(96.dp).height(96.dp).testTag("theme-canvas-probe")) }
+            }
+            for (dark in listOf(false, true)) {
+                rule.runOnIdle { UiPreferences.setThemeMode(if (dark) UiThemeMode.Dark else UiThemeMode.Light) }
+                val pixels = rule.onNodeWithTag("theme-canvas-probe").captureToImage().toPixelMap()
+                assertEquals(Ink.canvas.toArgb(), pixels[pixels.width / 2, pixels.height / 2].toArgb())
+            }
+        } finally {
+            rule.runOnIdle { UiPreferences.setThemeMode(original) }
+        }
+    }
+
+    @Test fun recoveryKeepsBothRealActionsReachableInNarrowLayout() {
+        var retries = 0
+        var diagnostics = 0
+        rule.setContent {
+            CodexTheme {
+                Box(Modifier.width(240.dp)) {
+                    CodexRecoveryState("目录读取失败", "连接后重新读取实际数据。",
+                        "重新读取", { retries++ }, { diagnostics++ })
+                }
+            }
+        }
+        val primary = rule.onNodeWithText("重新读取").assertIsDisplayed()
+        val secondary = rule.onNodeWithText("查看诊断").assertIsDisplayed()
+        org.junit.Assert.assertTrue(secondary.fetchSemanticsNode().boundsInRoot.top >=
+            primary.fetchSemanticsNode().boundsInRoot.bottom)
+        primary.performClick()
+        secondary.performClick()
+        rule.runOnIdle {
+            assertEquals(1, retries)
+            assertEquals(1, diagnostics)
+        }
+    }
 
     @Test fun readingAnchorSaveRestorePreservesContentAndNestedPositionWithoutPreparedReply() {
         val restore = androidx.compose.ui.test.junit4.StateRestorationTester(rule)

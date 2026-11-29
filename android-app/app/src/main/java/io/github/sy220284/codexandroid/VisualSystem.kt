@@ -189,9 +189,11 @@ fun CodexTheme(content: @Composable () -> Unit) {
             large = RoundedCornerShape(24.dp)
         ),
         content = {
-            // Pages outside a Material Surface inherit the correct dark foreground.
+            // The theme owns both canvas and foreground, including standalone component hosts.
             CompositionLocalProvider(LocalContentColor provides Ink.parchment) {
-                ProvideCodexViewport(content)
+                Box(Modifier.fillMaxSize().background(Ink.canvas)) {
+                    ProvideCodexViewport(content)
+                }
             }
         }
     )
