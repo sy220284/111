@@ -23,7 +23,7 @@ internal data class AccountLoginState(
 internal class AccountLoginRequest(
     val current: () -> Boolean,
     val start: suspend (JSONObject) -> JSONObject,
-    val cancel: suspend (JSONObject) -> JSONObject
+    val cancel: suspend (JSONObject, () -> Boolean) -> JSONObject
 )
 
 /** Main-confined owner of login admission, receipt, completion and invalidation.
@@ -40,6 +40,7 @@ internal class AccountLoginController(
     val state = mutableState.asStateFlow()
     private var generation = 0L
     private var starting = false
+    private var activeRequest: AccountLoginRequest? = null
     // The response and notification travel through different native reader paths.
     // Keep completions received before the start receipt only until that receipt
     // reveals its actual login ID; never apply an unmatched completion.
@@ -57,6 +58,7 @@ internal class AccountLoginController(
         }
         val token = ++generation
         starting = true
+        activeRequest = owner
         earlyCompletions.clear()
         mutableState.value = AccountLoginState(busy = true)
         scope.launch {
@@ -83,6 +85,7 @@ internal class AccountLoginController(
                 if (token == generation) {
                     starting = false
                     earlyCompletions.clear()
+                    if (state.value.id.isBlank()) activeRequest = null
                     mutableState.value = state.value.copy(busy = false)
                 }
             }
@@ -92,15 +95,28 @@ internal class AccountLoginController(
     fun cancel() {
         val snapshot = state.value
         if (snapshot.id.isBlank() || snapshot.busy) return
-        val owner = acquire() ?: return
+        // Cancel the admitted native login, never reacquire a different connection.
+        val owner = activeRequest ?: error("授权状态缺少原始请求归属")
+        if (!owner.current()) {
+            connectionLost()
+            report("运行核心已切换，请重新开始授权")
+            return
+        }
         val token = ++generation
         mutableState.value = snapshot.copy(busy = true)
         scope.launch {
             try {
-                owner.cancel(JSONObject().put("loginId", snapshot.id))
-                if (token == generation && owner.current() && state.value.id == snapshot.id) {
+                fun owns() = token == generation && activeRequest === owner &&
+                    owner.current() && state.value.id == snapshot.id
+                val response = owner.cancel(JSONObject().put("loginId", snapshot.id), ::owns)
+                if (owns()) {
+                    val status = AccountLoginContract.cancel(response)
+                    activeRequest = null
                     mutableState.value = AccountLoginState(busy = true)
                     report(null)
+                    // NotFound means the native attempt is absent, not that it
+                    // was canceled. Re-read account authority after a possible completion.
+                    if (status == AccountLoginContract.CancelStatus.NotFound) refreshAccount()
                 }
             } catch (failure: Exception) {
                 if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
@@ -113,6 +129,7 @@ internal class AccountLoginController(
     }
 
     fun completed(params: JSONObject) {
+        if (activeRequest?.current() != true) return
         val id = params.optString("loginId").takeIf { !params.isNull("loginId") && it.isNotBlank() } ?: return
         val completion = AccountLoginContract.completion(params, id) ?: return
         if (id == state.value.id) applyCompletion(completion)
@@ -121,6 +138,7 @@ internal class AccountLoginController(
 
     private fun applyCompletion(completion: AccountLoginContract.Completion) {
         // Keep an in-flight start/cancel protected until its RPC actually finishes.
+        activeRequest = null
         mutableState.value = AccountLoginState(busy = state.value.busy)
         if (completion.success) report(null)
         else {
@@ -132,6 +150,7 @@ internal class AccountLoginController(
     fun connectionLost() {
         generation++
         starting = false
+        activeRequest = null
         earlyCompletions.clear()
         mutableState.value = AccountLoginState()
     }
