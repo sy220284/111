@@ -61,6 +61,7 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
     internal val liveTimelines = ConversationLiveTimeline()
     fun loadEarlierTimeline() = loadEarlierHistory()
     private val draftStorage = DraftStorageController(application.applicationContext, viewModelScope)
+    internal suspend fun persistComposerDrafts() = draftStorage.persistCurrent()
     internal val agentDraftWorkspace = MutableStateFlow<String?>(null)
     internal fun composerOwner(threadId: String?, workspace: String = activeWorkspace.value): String =
         if (threadId == null && conversationState.value.remote != null)

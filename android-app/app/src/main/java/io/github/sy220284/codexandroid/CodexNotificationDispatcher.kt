@@ -115,20 +115,6 @@ internal object CodexNotificationDispatcher {
             projectCatalogRevision.value += 1
             return
         }
-        if (method == "command/exec/outputDelta") {
-            val active = terminalSession.value
-            if (active.processId.isNotEmpty() &&
-                params.optString("processId") == active.processId && active.running) {
-                try {
-                    terminalSession.value = active.append(params)
-                    terminalTranscript.appendNotification(params)
-                } catch (failure: Exception) {
-                    terminalSession.value = active.copy(error =
-                        "终端输出解码失败：" + (failure.message ?: "非法输出"))
-                }
-            }
-            return
-        }
         if (method in setOf("thread/archived", "thread/unarchived", "thread/deleted")) {
             threadOrganization.observe(method, threadId)
             sessions.refreshChanged(threadId)
