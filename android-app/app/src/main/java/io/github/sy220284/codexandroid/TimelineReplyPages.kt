@@ -66,7 +66,8 @@ internal class TimelineReplyPages {
         val result = buildList<TimelineDisplayRows.Span> {
             for (row in rows) {
                 val item = row.group.singleOrNull()?.takeIf {
-                    !row.forceActivity && ProgressiveReplyProjection.answer(it) && it.hasDisplayText
+                    !row.forceActivity && (ProgressiveReplyProjection.answer(it) ||
+                        ProgressiveReplyProjection.commentary(it)) && it.hasDisplayText
                 }
                 if (item == null) { add(TimelineDisplayRows.Span(row, emptyList())); continue }
                 val old = cache[row.key]
