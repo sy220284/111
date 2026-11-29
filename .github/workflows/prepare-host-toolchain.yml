@@ -68,6 +68,13 @@ jobs:
           set -euo pipefail
           python3 tools/build/platform_toolchain.py sdk "$ANDROID_HOME" developer-android
           mkdir -p "$RUNNER_TEMP/gradle-home" "$RUNNER_TEMP/stage/android-sdk" "$RUNNER_TEMP/stage/gradle" "$RUNNER_TEMP/bundles"
+          # Gradle's offline metadata is keyed by the repository URL.
+          # Preserve the same verified mirror configuration in the distributed cache.
+          mkdir -p "$RUNNER_TEMP/gradle-home/init.d"
+          BASE_INIT=android-app/gradle/ci-maven-central.init.gradle
+          HOST_INIT="$RUNNER_TEMP/gradle-home/init.d/111-maven-central.gradle"
+          grep -Fq "System.getProperty('codex.ci.mavenCentralMirror')" "$BASE_INIT"
+          sed "s|System.getProperty('codex.ci.mavenCentralMirror')|'https://maven-central.storage-download.googleapis.com/maven2/'|" "$BASE_INIT" > "$HOST_INIT"
           echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"
           printf '%s  %s\n' 621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8 android-app/gradle/wrapper/gradle-wrapper.jar | sha256sum -c -
       - name: 验证已提交的 Gradle 依赖基线与所有 Android 变体
@@ -103,7 +110,7 @@ jobs:
             cp -a "$ANDROID_HOME/$path" "$SDK/$path"
           done
           mkdir -p "$RUNNER_TEMP/stage/gradle/caches"
-          cp -a "$GRADLE_USER_HOME/wrapper" "$RUNNER_TEMP/stage/gradle/"
+          cp -a "$GRADLE_USER_HOME/wrapper" "$GRADLE_USER_HOME/init.d" "$RUNNER_TEMP/stage/gradle/"
           cp -a "$GRADLE_USER_HOME/caches/modules-2" "$RUNNER_TEMP/stage/gradle/caches/"
           find "$RUNNER_TEMP/stage/gradle" -type f -name '*.lock' -delete
           for c in jdk android-sdk gradle; do
@@ -136,33 +143,21 @@ jobs:
           test -s android-app/app/build/outputs/apk/debug/app-debug.apk
           test -s android-app/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           test -s android-app/app/build/outputs/apk/release/app-release.apk
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: ./.github/actions/publish-toolchain-shards
         if: steps.restore.outputs.reused != 'true'
-        id: upload-jdk
+        id: upload-shards
         with:
-          name: 111-toolchain-jdk
-          path: ${{ runner.temp }}/bundles/jdk/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 90
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          bundles: ${{ runner.temp }}/bundles
+          components: jdk android-sdk gradle
+      - name: 汇集原组件清单与摘要
         if: steps.restore.outputs.reused != 'true'
-        id: upload-android-sdk
-        with:
-          name: 111-toolchain-android-sdk
-          path: ${{ runner.temp }}/bundles/android-sdk/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 90
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.restore.outputs.reused != 'true'
-        id: upload-gradle
-        with:
-          name: 111-toolchain-gradle
-          path: ${{ runner.temp }}/bundles/gradle/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 90
+        env:
+          HOST_GROUP: ${{ inputs.group }}
+        run: |
+          set -euo pipefail
+          for component in jdk android-sdk gradle; do
+            cp "$RUNNER_TEMP/bundles/$component/manifest.json" "$RUNNER_TEMP/$component.manifest.json"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.restore.outputs.reused != 'true'
         id: upload-pins
@@ -173,22 +168,20 @@ jobs:
             ${{ runner.temp }}/android-sdk.sha256
             ${{ runner.temp }}/gradle.sha256
             ${{ runner.temp }}/baseline-status
+            ${{ runner.temp }}/jdk.manifest.json
+            ${{ runner.temp }}/android-sdk.manifest.json
+            ${{ runner.temp }}/gradle.manifest.json
           if-no-files-found: error
       - name: 交付固定产物编号与输入指纹
         if: steps.restore.outputs.reused != 'true'
         id: emit
         env:
           HOST_KEY: ${{ needs.fingerprint.outputs.key }}
-          ID_JDK: ${{ steps.upload-jdk.outputs.artifact-id }}
-          ID_ANDROID_SDK: ${{ steps.upload-android-sdk.outputs.artifact-id }}
-          ID_GRADLE: ${{ steps.upload-gradle.outputs.artifact-id }}
+          SHARD_IDS: ${{ steps.upload-shards.outputs.ids }}
           ID_PINS: ${{ steps.upload-pins.outputs.artifact-id }}
         run: |
           set -euo pipefail
-          python3 tools/dev/ci_host.py emit --group android --key "$HOST_KEY" --ids \
-            "111-toolchain-jdk=$ID_JDK" \
-            "111-toolchain-android-sdk=$ID_ANDROID_SDK" \
-            "111-toolchain-gradle=$ID_GRADLE" \
+          python3 tools/dev/ci_host.py emit --group android --key "$HOST_KEY" --shard-ids "$SHARD_IDS" --ids \
             "111-toolchain-android-manifest-pins-$HOST_KEY=$ID_PINS"
 
   rust:
@@ -267,24 +260,21 @@ jobs:
               "CARGO_HOME=$CARGO_HOME" "RUSTC=$RUSTC" "RUSTDOC=$RUSTDOC" "CARGO_NET_OFFLINE=true" \
               "$(command -v cargo)" fetch --locked --offline --target "$target"
           done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: ./.github/actions/publish-toolchain-shards
         if: steps.restore.outputs.reused != 'true'
-        id: upload-rust
+        id: upload-shards
         with:
-          name: 111-toolchain-rust
-          path: ${{ runner.temp }}/bundles/rust/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 90
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          bundles: ${{ runner.temp }}/bundles
+          components: rust cargo
+      - name: 汇集原组件清单与摘要
         if: steps.restore.outputs.reused != 'true'
-        id: upload-cargo
-        with:
-          name: 111-toolchain-cargo
-          path: ${{ runner.temp }}/bundles/cargo/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 90
+        env:
+          HOST_GROUP: ${{ inputs.group }}
+        run: |
+          set -euo pipefail
+          for component in rust cargo; do
+            cp "$RUNNER_TEMP/bundles/$component/manifest.json" "$RUNNER_TEMP/$component.manifest.json"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.restore.outputs.reused != 'true'
         id: upload-pins
@@ -293,18 +283,17 @@ jobs:
           path: |
             ${{ runner.temp }}/rust.sha256
             ${{ runner.temp }}/cargo.sha256
+            ${{ runner.temp }}/rust.manifest.json
+            ${{ runner.temp }}/cargo.manifest.json
           if-no-files-found: error
       - name: 交付固定产物编号与输入指纹
         if: steps.restore.outputs.reused != 'true'
         id: emit
         env:
           HOST_KEY: ${{ needs.fingerprint.outputs.key }}
-          ID_RUST: ${{ steps.upload-rust.outputs.artifact-id }}
-          ID_CARGO: ${{ steps.upload-cargo.outputs.artifact-id }}
+          SHARD_IDS: ${{ steps.upload-shards.outputs.ids }}
           ID_PINS: ${{ steps.upload-pins.outputs.artifact-id }}
         run: |
           set -euo pipefail
-          python3 tools/dev/ci_host.py emit --group rust --key "$HOST_KEY" --ids \
-            "111-toolchain-rust=$ID_RUST" \
-            "111-toolchain-cargo=$ID_CARGO" \
+          python3 tools/dev/ci_host.py emit --group rust --key "$HOST_KEY" --shard-ids "$SHARD_IDS" --ids \
             "111-toolchain-rust-manifest-pins-$HOST_KEY=$ID_PINS"

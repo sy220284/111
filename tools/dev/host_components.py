@@ -1,9 +1,12 @@
 """Install and activate the verified 111 development bundles."""
+import errno
+import fcntl
 import importlib.util
 import sys
 import hashlib
 import shutil
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime
 import json
 import os
@@ -56,6 +59,29 @@ def path_for(root, name, item):
     return root/"host"/name/item["pin"]
 
 def install(root, directory, pins, head, names, repair=False, sources=None):
+    if sources is not None:
+        return install_bundles(root,directory,pins,head,names,repair,sources)
+    with install_lock(root), tempfile.TemporaryDirectory(dir=root,prefix=".local-parts-") as tmp:
+        staged={}
+        for name in names:
+            require(name in HOST,"invalid component list")
+            if (directory/name).is_dir() or (directory/artifact_base(name)).is_dir():
+                continue
+            base=pins_base(group_for(name))
+            candidates=[item for item in pins.iterdir() if item.name==base or
+                        re.fullmatch(re.escape(base)+r"-[0-9a-f]{64}",item.name)]
+            require(len(candidates)==1 and candidates[0].is_dir(),"missing or ambiguous split manifest directory")
+            pin_dir=candidates[0]
+            pin=(pin_dir/(name+".sha256")).read_text().strip()
+            require(re.fullmatch(r"[0-9a-f]{64}",pin),"invalid published manifest pin")
+            folder=pathlib.Path(tmp)/name
+            materialize(name,pin_dir,head,pin,None,folder,local=directory)
+            staged[name]=folder
+            # Raw Actions downloads retain the fingerprint in the pin directory.
+            shutil.copyfile(pin_dir/(name+".sha256"),pathlib.Path(tmp)/(name+".sha256"))
+        return install_bundles(root,directory,pins,head,names,repair,staged,pathlib.Path(tmp))
+
+def install_bundles(root, directory, pins, head, names, repair=False, sources=None, staged_pins=None):
     require(re.fullmatch(r"[0-9a-f]{40}",head), "expected producer SHA")
     require(set(names) <= set(HOST) and len(set(names)) == len(names), "invalid component list")
     selection = selected(root)
@@ -64,7 +90,9 @@ def install(root, directory, pins, head, names, repair=False, sources=None):
         folder = (sources or {}).get(name, directory/name)
         if not folder.is_dir():
             folder = directory/("111-toolchain-"+name)
-        pin_file = pins/(name+".sha256")
+        pin_file = (staged_pins or pins)/(name+".sha256")
+        if not pin_file.is_file():
+            pin_file = pins/(name+".sha256")
         if not pin_file.is_file():
             group = group_for(name)
             pin_file = pins/("111-toolchain-"+group+"-manifest-pins")/(name+".sha256")
@@ -231,29 +259,70 @@ def reviewed_artifacts(run_id, names):
     attempt=run["run_attempt"]
     jobs=complete_index(f"actions/runs/{run_id}/attempts/{attempt}/jobs","jobs")
     groups={group_for(n) for n in names}
-    windows={}
+    producers={}
     for group in groups:
         rows=[j for j in jobs if j["name"].rsplit(" / ",1)[-1]==JOB_NAMES[group] and j.get("run_attempt")==attempt and j.get("head_sha")==head]
         require(len(rows)==1 and rows[0]["conclusion"]=="success" and rows[0]["status"]=="completed",
                 "selected component producer not accepted: "+group)
-        windows[group]=(timestamp(rows[0]["started_at"]),timestamp(rows[0]["completed_at"]))
+        producers[group]=rows[0]
     artifacts=complete_index(f"actions/runs/{run_id}/artifacts","artifacts")
-    wanted={"111-toolchain-"+n:group_for(n) for n in names}
-    wanted.update({"111-toolchain-"+g+"-manifest-pins":g for g in groups})
     result={}
-    for name, group in wanted.items():
-        rows=[r for r in artifacts if r["name"]==name or (name.endswith("-manifest-pins") and re.fullmatch(re.escape(name)+r"-[0-9a-f]{64}",r["name"]))]
-        require(len(rows)==1,"missing or ambiguous artifact: "+name)
-        row=rows[0]
-        start,end=windows[group]
-        require(not row["expired"] and type(row["id"]) is int and row["size_in_bytes"]>0 and
-                re.fullmatch(r"sha256:[0-9a-f]{64}",row.get("digest") or "") and
-                start<=timestamp(row["created_at"])<=end,
-                "artifact is expired, unverified or from another attempt: "+name)
-        result[name]=row
+    for group in groups:
+        component_names=[n for n in names if group_for(n)==group]
+        selected=select_artifacts(artifacts,group,component_names)
+        producer=producers[group]
+        if any(artifact_base(n) not in selected for n in component_names):
+            require(any(step.get("name")=="生成并断网验证独立组件" and step.get("conclusion")=="success"
+                        for step in producer.get("steps",[])), "shards lack disconnected producer validation: "+group)
+        window=timestamp(producer["started_at"]),timestamp(producer["completed_at"])
+        for name,row in selected.items():
+            validate_artifact(name,row,window)
+            result[name]=row
     return head,result
 
-def download_artifact(row,destination):
+def artifact_base(component):
+    return "111-toolchain-"+component
+
+def pins_base(group):
+    return artifact_base(group)+"-manifest-pins"
+
+def part_artifact(component, index):
+    return f"{artifact_base(component)}-part-{index:03d}"
+
+def component_artifact_names(component, names):
+    names=tuple(names)
+    base=artifact_base(component)
+    shards=sorted(n for n in names if re.fullmatch(re.escape(base)+r"-part-[0-9]{3}",n))
+    if base in names:
+        require(not shards,"mixed whole and split artifacts: "+component)
+        return [base]
+    require(1<=len(shards)<=100 and shards==[part_artifact(component,i) for i in range(len(shards))],
+            "missing or unordered shard artifacts: "+component)
+    return shards
+
+def select_artifacts(artifacts, group, components, pin_name=None):
+    base=pins_base(group)
+    pins=[row for row in artifacts if (row["name"]==pin_name if pin_name else
+          row["name"]==base or re.fullmatch(re.escape(base)+r"-[0-9a-f]{64}",row["name"]))]
+    require(len(pins)==1,"missing or ambiguous artifact: "+base)
+    result={pin_name or base:pins[0]}
+    for component in components:
+        for name in component_artifact_names(component,[row["name"] for row in artifacts]):
+            matches=[row for row in artifacts if row["name"]==name]
+            require(len(matches)==1,"duplicate artifact: "+name)
+            result[name]=matches[0]
+    return result
+
+def validate_artifact(name,row,window):
+    start,end=window
+    require(not row["expired"] and type(row["id"]) is int and row["id"]>0 and row["size_in_bytes"]>0 and
+            re.fullmatch(r"sha256:[0-9a-f]{64}",row.get("digest") or "") and
+            start<=timestamp(row["created_at"])<=end,
+            "artifact is expired, unverified or from another attempt: "+name)
+    if re.search(r"-part-[0-9]{3}$",name):
+        require(row["size_in_bytes"]<=512*1024**2,"artifact exceeds shard transport limit: "+name)
+
+def download_artifact(row,destination, expected=None):
     destination.mkdir(parents=True,exist_ok=False)
     archive=destination.parent/(destination.name+".zip")
     try:
@@ -264,10 +333,13 @@ def download_artifact(row,destination):
         with zipfile.ZipFile(archive) as zipped:
             files=zipped.infolist()
             require(len(files)<=105 and sum(i.file_size for i in files)<=32*1024**3,"artifact exceeds bounds")
+            if expected is not None:
+                require([info.filename for info in files]==[expected["name"]] and
+                        files[0].file_size==expected["size"], "shard contains unexpected data: "+row["name"])
             seen=set()
             for info in files:
                 name=info.filename
-                require(re.fullmatch(r"(?:manifest\.json|payload\.\d{3}|[a-z-]+\.sha256|baseline-status)",name)
+                require(re.fullmatch(r"(?:manifest\.json|payload\.\d{3}|[a-z-]+\.(?:sha256|manifest\.json)|baseline-status)",name)
                         and not info.is_dir() and name not in seen,"unexpected artifact entry: "+name)
                 seen.add(name)
                 with zipped.open(info) as source,(destination/name).open("wb") as target:
@@ -282,6 +354,73 @@ def download_artifact(row,destination):
                 print(f"Extracted {name}: {info.file_size} bytes", file=sys.stderr, flush=True)
     finally:
         archive.unlink(missing_ok=True)
+
+def verified_manifest(path,component,pin,head):
+    require(path.is_file() and not path.is_symlink(),"missing split component manifest: "+component)
+    raw=path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==pin,"manifest digest mismatch")
+    manifest=json.loads(raw)
+    require(manifest["repository"]==REPOSITORY and manifest["schema"]==1 and
+            manifest["component"]==component and manifest["head"]==head,"component source mismatch: "+component)
+    parts=manifest["parts"]
+    require(1<=len(parts)<=100,"invalid manifest shard count")
+    for index,part in enumerate(parts):
+        require(part["name"]==f"payload.{index:03d}" and type(part["size"]) is int and
+                0<part["size"]<=bundle.PART_SIZE and re.fullmatch(r"[0-9a-f]{64}",part["sha256"]),"invalid manifest shard")
+    return raw,parts
+
+def verified_part(file,spec):
+    return (not file.is_symlink() and file.is_file() and file.stat().st_size==spec["size"]
+            and bundle.digest(file)==spec["sha256"])
+
+def materialize(component,pins,head,pin,rows,destination,local=None):
+    """Keep component layout identical for split, archived and legacy installs."""
+    if local is None:
+        names=component_artifact_names(component,rows)
+        if names==[artifact_base(component)]:
+            download_artifact(rows[names[0]],destination)
+            return
+    raw,parts=verified_manifest(pins/(component+".manifest.json"),component,pin,head)
+    expected=[part_artifact(component,i) for i in range(len(parts))]
+    if local is None:
+        require(expected==names,"artifact shard set does not match manifest: "+component)
+    destination.mkdir(parents=True,exist_ok=True)
+    require(not destination.is_symlink(),"unsafe shard staging directory")
+    for name,spec in zip(expected,parts,strict=True):
+        target=destination/spec["name"]
+        if verified_part(target,spec):
+            continue
+        with tempfile.TemporaryDirectory(dir=destination.parent,prefix=".part-") as tmp:
+            if local is None:
+                incoming=pathlib.Path(tmp)/name
+                download_artifact(rows[name],incoming,spec)
+            else:
+                incoming=local/name
+            source=incoming/spec["name"]
+            require(not incoming.is_symlink() and verified_part(source,spec),"corrupt part: "+name)
+            if local is None:
+                source.replace(target)
+            else:
+                candidate=pathlib.Path(tmp)/spec["name"]
+                try:
+                    os.link(source,candidate,follow_symlinks=False)
+                except OSError as error:
+                    if error.errno!=errno.EXDEV:
+                        raise
+                    shutil.copyfile(source,candidate)
+                candidate.replace(target)
+    manifest_path=destination/"manifest.json"
+    require(not manifest_path.is_symlink(),"unsafe staged manifest")
+    manifest_path.write_bytes(raw)
+    bundle.load_manifest(destination,component,pin)
+
+@contextmanager
+def install_lock(root):
+    root.mkdir(parents=True,exist_ok=True)
+    fd=os.open(root/".host-install.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"rb") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        yield
 
 def reusable(root,name,head,pin):
     item=selected(root).get(name)
@@ -319,7 +458,7 @@ def install_run(root,run_id,names,repair=False):
     require(set(names)<=set(HOST) and len(set(names))==len(names),"invalid components")
     head,rows=reviewed_artifacts(run_id,names)
     root.mkdir(parents=True,exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".host-download-",dir=root) as tmp:
+    with install_lock(root), tempfile.TemporaryDirectory(prefix=".host-download-",dir=root) as tmp:
         directory=pathlib.Path(tmp)
         for group in sorted({group_for(n) for n in names}):
             name="111-toolchain-"+group+"-manifest-pins"
@@ -343,8 +482,10 @@ def install_run(root,run_id,names,repair=False):
                         except (OSError,ValueError,KeyError):
                             shutil.rmtree(cached)
                 if not cached.exists():
-                    download_artifact(rows[artifact],directory/artifact)
-                    cached=cache_downloaded_object(root,name,pin,head,directory/artifact)
+                    partial=(directory/artifact if artifact in rows else
+                             cached.parent/(".partial-"+pin))
+                    materialize(name,pin_file.parent,head,pin,rows,partial)
+                    cached=cache_downloaded_object(root,name,pin,head,partial)
                 sources[name]=cached
                 pending.append(name)
         if pending:
@@ -362,12 +503,17 @@ def export_run(run_id, destination, names):
     with tempfile.TemporaryDirectory(prefix=".archive-",dir=destination.parent) as tmp:
         stage=pathlib.Path(tmp)/"archive"
         stage.mkdir()
-        for name,row in sorted(rows.items()):
-            download_artifact(row,stage/name)
+        for group in sorted({group_for(n) for n in names}):
+            key=pins_base(group)
+            download_artifact(rows[key],stage/key)
         pins={}
         for name in names:
-            pin=(stage/("111-toolchain-"+group_for(name)+"-manifest-pins")/(name+".sha256")).read_text().strip()
-            manifest=bundle.load(stage/("111-toolchain-"+name),name,pin)
+            pin_dir=stage/pins_base(group_for(name))
+            pin=(pin_dir/(name+".sha256")).read_text().strip()
+            require(re.fullmatch(r"[0-9a-f]{64}",pin),"invalid published manifest pin")
+            folder=stage/artifact_base(name)
+            materialize(name,pin_dir,head,pin,rows,folder)
+            manifest=bundle.load(folder,name,pin)
             require(manifest["head"]==head,"archive producer mismatch")
             pins[name]=pin
         record={"schema":1,"repository":REPOSITORY,"run":run_id,"head":head,"components":pins,

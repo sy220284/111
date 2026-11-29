@@ -23,7 +23,8 @@
     "prefixes": [
       "docs/",
       "upstream/codex/sdk/",
-      "tools/dev/"
+      "tools/dev/",
+      ".github/actions/publish-toolchain-shards/"
     ]
   },
   "release": {
