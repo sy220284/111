@@ -1,5 +1,6 @@
 package io.github.sy220284.codexandroid
 
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
@@ -41,6 +42,9 @@ internal class AccountLoginController(
     private var generation = 0L
     private var starting = false
     private var activeRequest: AccountLoginRequest? = null
+    // Controller state is Main-confined; the physical RPC writer is on IO.
+    // Only this per-attempt atomic permit crosses that boundary.
+    private var cancellationPermit: AtomicBoolean? = null
     // The response and notification travel through different native reader paths.
     // Keep completions received before the start receipt only until that receipt
     // reveals its actual login ID; never apply an unmatched completion.
@@ -103,12 +107,14 @@ internal class AccountLoginController(
             return
         }
         val token = ++generation
+        val permit = AtomicBoolean(true)
+        cancellationPermit = permit
         mutableState.value = snapshot.copy(busy = true)
         scope.launch {
             try {
                 fun owns() = token == generation && activeRequest === owner &&
                     owner.current() && state.value.id == snapshot.id
-                val response = owner.cancel(JSONObject().put("loginId", snapshot.id), ::owns)
+                val response = owner.cancel(JSONObject().put("loginId", snapshot.id)) { permit.get() && owner.current() }
                 if (owns()) {
                     val status = AccountLoginContract.cancel(response)
                     activeRequest = null
@@ -123,6 +129,8 @@ internal class AccountLoginController(
                 if (token == generation && owner.current() && state.value.id == snapshot.id)
                     report(failure.message ?: "无法取消这次登录")
             } finally {
+                permit.set(false)
+                if (cancellationPermit === permit) cancellationPermit = null
                 if (token == generation) mutableState.value = state.value.copy(busy = false)
             }
         }
@@ -138,6 +146,7 @@ internal class AccountLoginController(
 
     private fun applyCompletion(completion: AccountLoginContract.Completion) {
         // Keep an in-flight start/cancel protected until its RPC actually finishes.
+        revokeCancellation()
         activeRequest = null
         mutableState.value = AccountLoginState(busy = state.value.busy)
         if (completion.success) report(null)
@@ -147,7 +156,13 @@ internal class AccountLoginController(
         }
     }
 
+    private fun revokeCancellation() {
+        cancellationPermit?.set(false)
+        cancellationPermit = null
+    }
+
     fun connectionLost() {
+        revokeCancellation()
         generation++
         starting = false
         activeRequest = null

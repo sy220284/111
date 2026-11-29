@@ -150,7 +150,8 @@ class AccountLoginControllerTest {
         runCurrent()
         assertTrue(permit!!.invoke())
         controller.completed(completion("first", true))
-        assertFalse(permit!!.invoke())
+        // Evaluate from the writer dispatcher rather than the controller's Main lane.
+        assertFalse(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { checkNotNull(permit).invoke() })
         release.complete(Unit)
         runCurrent()
         assertEquals(AccountLoginState(), controller.state.value)
@@ -161,5 +162,32 @@ class AccountLoginControllerTest {
         runCurrent()
         assertEquals(2, acquisitions)
         assertEquals(AccountLoginState(), controller.state.value)
+    }
+
+    @Test fun connectionRetirementRevokesOldWriterPermitBeforeNextAuthorization() = runTest {
+        var serial = 0
+        val firstCancel = CompletableDeferred<JSONObject>()
+        var permit: (() -> Boolean)? = null
+        val controller = AccountLoginController(this, { false }, {
+            val id = "login-${++serial}"
+            AccountLoginRequest({ true }, { receipt(id) }, { _, owns ->
+                permit = owns
+                firstCancel.await()
+            })
+        }, {}, {})
+        controller.start("chatgptDeviceCode")
+        runCurrent()
+        controller.cancel()
+        runCurrent()
+        assertTrue(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { checkNotNull(permit).invoke() })
+        controller.connectionLost()
+        controller.start("chatgptDeviceCode")
+        runCurrent()
+        assertEquals("login-2", controller.state.value.id)
+        assertFalse(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { checkNotNull(permit).invoke() })
+        firstCancel.complete(JSONObject().put("status", "canceled"))
+        runCurrent()
+        assertEquals("login-2", controller.state.value.id)
+        assertTrue(controller.state.value.protected)
     }
 }
