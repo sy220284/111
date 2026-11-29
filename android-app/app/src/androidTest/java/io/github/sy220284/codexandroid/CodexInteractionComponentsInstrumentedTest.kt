@@ -31,6 +31,26 @@ import org.junit.Test
 class CodexInteractionComponentsInstrumentedTest {
     @org.junit.Before fun prepareAuditTheme() = applyAuditTheme()
 
+    @Test fun readingAnchorSaveRestorePreservesContentAndNestedPositionWithoutPreparedReply() {
+        val restore = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
+        val values = listOf(PreparedReplyBlock.tail("前文"), PreparedReplyBlock.tail("阅读行"), PreparedReplyBlock.tail("后文"))
+        val token = ReplyContentAnchorPolicy.token(values.size, values::get, 1, 2, true)
+        val saved = ReplyContentReading.Anchor("native-reply", token, 19f, 8f,
+            nested = ReplyContentReading.NestedPosition(token, 5, 42), prepared = values[1])
+        var actual: ReplyContentReading.Anchor? = null
+        restore.setContent {
+            var value by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = ReplyContentReading.anchorSaver) {
+                mutableStateOf<ReplyContentReading.Anchor?>(null)
+            }
+            SideEffect { actual = value }
+            TextButton(onClick = { value = saved }) { Text("保存阅读位置") }
+        }
+        rule.onNodeWithText("保存阅读位置").performClick()
+        rule.runOnIdle { assertEquals(saved, actual) }
+        restore.emulateSavedInstanceStateRestore()
+        rule.runOnIdle { assertEquals(saved.copy(prepared = null), actual) }
+    }
+
     @Test fun singleQuestionKeyboardDoneAppliesOnlyAValidReply() {
         var applied = "原值"
         rule.setContent {

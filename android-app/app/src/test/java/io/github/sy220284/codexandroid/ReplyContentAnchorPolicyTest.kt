@@ -38,6 +38,11 @@ class ReplyContentAnchorPolicyTest {
         val added = "额外插入前文"
         assertEquals(10 + added.length, locate(anchor, listOf(p(added + old[0].block.text)))?.character)
     }
+    @Test fun removedAnchorUsesItsSurvivingNeighborEvenAfterOtherPagesAreInserted() {
+        val old = listOf(p("前一段"), p("将删除的段落"), p("后一段"))
+        val revised = List(18) { p("新增 $it") } + listOf(old[0], old[2])
+        assertEquals(18, locate(token(old, 1), revised)?.ordinal)
+    }
     @Test fun removedTextUsesNearestContentWithinTheSameReply() {
         val old = List(9) { p("已删除 $it") }
         val anchor = token(old, 8)

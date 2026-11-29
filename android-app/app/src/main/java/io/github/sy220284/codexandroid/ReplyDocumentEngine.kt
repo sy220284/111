@@ -11,6 +11,20 @@ internal data class PreparedReplyBlock(
     val codeSlices: List<ReplyCodeSlices.Slice> = emptyList(),
     val tableColumns: Int = block.rows.maxOfOrNull { it.size } ?: 0
 ) {
+    // Calculate identity once on the document preparation path, not during
+    // every measured scroll frame. Table offsets refer to the canonical rows.
+    val readingFingerprint = block.hashCode()
+    val readingTableOffsets: IntArray = if (block.kind == "table") {
+        var start = 0
+        IntArray(block.rows.size) { i ->
+            val offset = start
+            val row = block.rows[i]
+            start += row.sumOf { it.length } + 3 * (row.size - 1).coerceAtLeast(0) + 1
+            offset
+        }
+    } else IntArray(0)
+    val readingLineLayout: Boolean get() = block.kind !in RichReplyContent.kinds &&
+        block.kind !in setOf("table", "rule") && (block.kind != "code" || codeSlices.isEmpty())
     companion object {
         fun prepare(block: MessageBlock): PreparedReplyBlock {
             val text = when (block.kind) {

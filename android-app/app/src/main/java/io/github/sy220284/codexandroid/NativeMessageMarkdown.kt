@@ -262,12 +262,13 @@ internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
                 }
                 DisposableEffect(measured) { onDispose { measured?.dispose() } }
                 val reportText: (TextLayoutResult) -> Unit = { measured?.textLayout(it) }
+                val textPosition = measured?.let { Modifier.onGloballyPositioned(it::textPosition) } ?: Modifier
                 val content: @Composable () -> Unit = {
                 CompositionLocalProvider(LocalPreparedReplyBlock provides prepared) {
                 when (block.kind) {
-                    "code" -> MessageCodeBlock(block)
+                    "code" -> MessageCodeBlock(block, measured, textPosition, reportText)
                     in RichReplyContent.kinds -> NativeRichReplyBlock(block)
-                    "table" -> MessageTable(block)
+                    "table" -> MessageTable(block, measured)
                     "rule" -> HorizontalDivider(color = Ink.border)
                     "heading" -> {
                         val index = blockHeading
@@ -280,22 +281,23 @@ internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
                                 navigation.onReached()
                             }
                         }
-                        Text(replyInline(block.text), Modifier.padding(top = if (blockIndex == 0) 0.dp else 6.dp)
-                            .bringIntoViewRequester(requester).semantics { heading() },
-                            fontWeight = FontWeight.SemiBold, style = when (block.level) {
-                                1 -> MaterialTheme.typography.titleLarge
-                                2 -> MaterialTheme.typography.titleMedium
-                                else -> MaterialTheme.typography.titleSmall
-                            })
+                        Box(Modifier.padding(top = if (blockIndex == 0) 0.dp else 6.dp)) {
+                            Text(replyInline(block.text), textPosition.bringIntoViewRequester(requester).semantics { heading() },
+                                fontWeight = FontWeight.SemiBold, style = when (block.level) {
+                                    1 -> MaterialTheme.typography.titleLarge
+                                    2 -> MaterialTheme.typography.titleMedium
+                                    else -> MaterialTheme.typography.titleSmall
+                                }, onTextLayout = reportText)
+                        }
                     }
                     "bullet" -> Row(Modifier.fillMaxWidth().padding(start = (block.level * 12).dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(block.label, color = Ink.muted)
-                        Text(replyInline(block.text), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
+                        Text(replyInline(block.text), Modifier.weight(1f).then(textPosition), style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
                     }
-                    "quote" -> MessageQuote(block, reportText)
-                    "stream-tail" -> Text(block.text, style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
-                    else -> Text(replyInline(block.text), style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
+                    "quote" -> MessageQuote(block, textPosition, reportText)
+                    "stream-tail" -> Text(block.text, textPosition, style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
+                    else -> Text(replyInline(block.text), textPosition, style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
                 }
                 }
                 }
@@ -311,7 +313,8 @@ internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
 }
 
 @Composable
-private fun MessageCodeBlock(block: MessageBlock) {
+private fun MessageCodeBlock(block: MessageBlock, measured: ReplyContentReading.Node?,
+    textPosition: Modifier, reportText: (TextLayoutResult) -> Unit) {
     val copy = rememberConversationCopy()
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
         color = Ink.recessed) {
@@ -329,17 +332,23 @@ private fun MessageCodeBlock(block: MessageBlock) {
             HorizontalDivider(color = Ink.border)
             val prepared = checkNotNull(LocalPreparedReplyBlock.current)
             if (prepared.codeSlices.isEmpty()) {
-                Text(ReplyCodeHighlight.render(block.text, prepared.codeTokens), Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp),
-                    fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp)) {
+                    Text(ReplyCodeHighlight.render(block.text, prepared.codeTokens), textPosition,
+                        fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, onTextLayout = reportText)
+                }
             } else {
                 Text("长代码 · 区域内滚动 · 顶部复制完整代码", Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     color = Ink.muted, style = MaterialTheme.typography.labelSmall)
                 // Bound the inner viewport; never measure the entire code block on the UI thread.
+                val reader = rememberNestedReplyReader(measured, prepared.codeSlices.size,
+                    { PreparedReplyBlock.tail(prepared.codeSlices[it].text) }, { prepared.codeSlices[it].start }, true)
                 LazyColumn(Modifier.fillMaxWidth().height(360.dp).horizontalScroll(rememberScrollState())
-                    .testTag("message-code-virtual"), contentPadding = PaddingValues(12.dp)) {
-                    itemsIndexed(prepared.codeSlices, key = { _, slice -> slice.start }) { _, slice ->
+                    .testTag("message-code-virtual"), state = reader.state, contentPadding = PaddingValues(12.dp)) {
+                    itemsIndexed(prepared.codeSlices, key = { _, slice -> slice.start }) { index, slice ->
+                        DisposableEffect(reader, index) { onDispose { reader.dispose(index) } }
                         Text(ReplyCodeHighlight.render(slice.text, slice.tokens), fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall, softWrap = false)
+                            style = MaterialTheme.typography.bodySmall, softWrap = false,
+                            onTextLayout = { reader.report(index, it) })
                     }
                 }
             }
@@ -348,11 +357,11 @@ private fun MessageCodeBlock(block: MessageBlock) {
 }
 
 @Composable
-private fun MessageQuote(block: MessageBlock, reportText: (TextLayoutResult) -> Unit) {
+private fun MessageQuote(block: MessageBlock, textPosition: Modifier, reportText: (TextLayoutResult) -> Unit) {
     val copy = rememberConversationCopy()
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
         Box(Modifier.fillMaxHeight().width(3.dp).background(Ink.border, RoundedCornerShape(2.dp)))
-        Text(replyInline(block.text), Modifier.padding(start = 12.dp).weight(1f),
+        Text(replyInline(block.text), Modifier.padding(start = 12.dp).weight(1f).then(textPosition),
             color = Ink.muted, style = MaterialTheme.typography.bodyMedium, onTextLayout = reportText)
         DisableSelection {
             CodexIconAction(onClick = { copy(block.text, CopyContentFormat.Literal) },
@@ -364,9 +373,10 @@ private fun MessageQuote(block: MessageBlock, reportText: (TextLayoutResult) -> 
 }
 
 @Composable
-private fun MessageTable(block: MessageBlock) {
+private fun MessageTable(block: MessageBlock, measured: ReplyContentReading.Node?) {
     val rows = block.rows
-    val count = checkNotNull(LocalPreparedReplyBlock.current).tableColumns
+    val prepared = checkNotNull(LocalPreparedReplyBlock.current)
+    val count = prepared.tableColumns
     if (count == 0) return
     var columnPage by remember(block) { mutableIntStateOf(0) }
     val firstColumn = columnPage * 12
@@ -423,7 +433,9 @@ private fun MessageTable(block: MessageBlock) {
             }
             HorizontalDivider(color = Ink.border)
             val renderRow: @Composable (Int, List<String>) -> Unit = { index, row ->
-                    Row(Modifier.background(if (index == 0) Ink.recessed else Ink.canvas)) {
+                    val rowPosition = if (rows.size <= 24 && measured != null)
+                        Modifier.onGloballyPositioned { measured.rowPosition(index, it) } else Modifier
+                    Row(Modifier.background(if (index == 0) Ink.recessed else Ink.canvas).then(rowPosition)) {
                         for (column in firstColumn until endColumn) {
                             val cell = Modifier.width(cellWidth).then(if (selecting)
                                 Modifier.background(if (selected(index, column)) Ink.border else
@@ -459,7 +471,10 @@ private fun MessageTable(block: MessageBlock) {
                 // A fixed cross-axis width preserves the same column alignment across all lazy rows.
                 Column(Modifier.horizontalScroll(horizontal).width(cellWidth * visibleColumns)) {
                     renderRow(0, rows.first())
-                    LazyColumn(Modifier.fillMaxWidth().height(360.dp).testTag("message-table-virtual")) {
+                    val reader = rememberNestedReplyReader(measured, rows.size - 1,
+                        { PreparedReplyBlock.tail(rows[it + 1].joinToString(" | ")) },
+                        { prepared.readingTableOffsets[it + 1] }, false)
+                    LazyColumn(Modifier.fillMaxWidth().height(360.dp).testTag("message-table-virtual"), state = reader.state) {
                         items(rows.size - 1, key = { it + 1 }) { index ->
                             renderRow(index + 1, rows[index + 1])
                         }

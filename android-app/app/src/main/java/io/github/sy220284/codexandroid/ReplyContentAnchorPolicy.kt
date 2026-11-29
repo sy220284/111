@@ -9,22 +9,23 @@ internal object ReplyContentAnchorPolicy {
     data class Match(val ordinal: Int, val character: Int, val line: Boolean)
 
     fun displayed(block: PreparedReplyBlock): String =
-        block.inline[block.block.text]?.joinToString("") { it.visible } ?: block.block.text
+        if (block.block.kind == "table") block.block.text
+        else block.inline[block.block.text]?.joinToString("") { it.visible } ?: block.block.text
 
     fun token(count: Int, at: (Int) -> PreparedReplyBlock, ordinal: Int,
         character: Int, line: Boolean, visible: String = displayed(at(ordinal))): Token {
         val block = at(ordinal).block
         val offset = character.coerceIn(0, visible.length)
-        return Token(block.kind, block.hashCode(), ordinal, offset, line,
+        return Token(block.kind, at(ordinal).readingFingerprint, ordinal, offset, line,
             visible.substring((offset - CONTEXT).coerceAtLeast(0), offset),
             visible.substring(offset, (offset + CONTEXT).coerceAtMost(visible.length)),
-            if (ordinal > 0) at(ordinal - 1).block.hashCode() else null,
-            if (ordinal + 1 < count) at(ordinal + 1).block.hashCode() else null)
+            if (ordinal > 0) at(ordinal - 1).readingFingerprint else null,
+            if (ordinal + 1 < count) at(ordinal + 1).readingFingerprint else null)
     }
 
     private fun neighbors(t: Token, count: Int, at: (Int) -> PreparedReplyBlock, i: Int): Int =
-        (if (t.previous == (if (i > 0) at(i - 1).block.hashCode() else null)) 1 else 0) +
-        (if (t.next == (if (i + 1 < count) at(i + 1).block.hashCode() else null)) 1 else 0)
+        (if (t.previous == (if (i > 0) at(i - 1).readingFingerprint else null)) 1 else 0) +
+        (if (t.next == (if (i + 1 < count) at(i + 1).readingFingerprint else null)) 1 else 0)
 
     private fun prefix(a: String, b: String): Int {
         var n = 0
@@ -40,7 +41,7 @@ internal object ReplyContentAnchorPolicy {
         if (count == 0) return null
         val near = t.ordinal.coerceIn(0, count - 1)
         val direct = at(near)
-        fun exact(b: PreparedReplyBlock) = b.block.kind == t.kind && b.block.hashCode() == t.fingerprint
+        fun exact(b: PreparedReplyBlock) = b.block.kind == t.kind && b.readingFingerprint == t.fingerprint
         fun context(v: String, p: Int): Int =
             suffix(t.before, v.substring((p - CONTEXT).coerceAtLeast(0), p)) +
                 prefix(t.after, v.substring(p, (p + CONTEXT).coerceAtMost(v.length)))
@@ -83,6 +84,20 @@ internal object ReplyContentAnchorPolicy {
                 }
             }
         }
-        return best ?: Match(near, offset, t.line)
+        best?.let { return it }
+        // If the reading text vanished completely, the nearest surviving
+        // neighboring block provides a better boundary than the old page.
+        var survivor: Match? = null
+        var distance = Int.MAX_VALUE
+        for (i in 0 until count) {
+            val fingerprint = at(i).readingFingerprint
+            if (fingerprint != t.previous && fingerprint != t.next) continue
+            val d = kotlin.math.abs(i - near)
+            if (d < distance) {
+                distance = d
+                survivor = Match(i, if (fingerprint == t.previous) displayed(at(i)).length else 0, t.line)
+            }
+        }
+        return survivor ?: Match(near, offset, t.line)
     }
 }

@@ -51,6 +51,8 @@ internal data class TimelinePresentation(
     val hasFormalReply: Boolean get() = history.formalTurns.isNotEmpty() || active.formalTurns.isNotEmpty()
     fun displayIndex(key: String): Int = history.displayRows.position(key)
         ?: active.displayRows.position(key)?.let { history.displayRows.size + it } ?: -1
+    fun replyPages(key: String): List<ReplyRenderPage>? = history.displayRows.replyPages(key)
+        ?: active.displayRows.replyPages(key)
     fun headingIndex(key: String, heading: Int): Int = history.displayRows.headingPosition(key, heading)
         ?: active.displayRows.headingPosition(key, heading)?.let { history.displayRows.size + it } ?: -1
     fun byId(id: String) = indexed.byId(id)
