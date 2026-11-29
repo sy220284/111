@@ -7,6 +7,13 @@ object AccountLoginContract {
     data class Browser(val id: String, val url: String)
     data class Device(val id: String, val url: String, val code: String)
     data class Completion(val success: Boolean, val error: String)
+    enum class CancelStatus { Canceled, NotFound }
+
+    fun cancel(result: JSONObject): CancelStatus = when (result.opt("status")) {
+        "canceled" -> CancelStatus.Canceled
+        "notFound" -> CancelStatus.NotFound
+        else -> throw IllegalArgumentException("运行核心返回了无效的授权取消状态")
+    }
 
     fun browser(result: JSONObject): Browser {
         require(result.optString("type") == "chatgpt") {

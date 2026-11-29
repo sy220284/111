@@ -54,6 +54,36 @@ class TimelineReplyPagesTest {
         assertEquals(prefix + "尾部完成", final.last().row.group.single().text)
     }
 
+    @Test fun commentaryUsesTheSameIncrementalPagesWithoutChangingNativeContent() {
+        val engine = TimelineReplyPages()
+        val prefix = (1..40).joinToString("") { "## 过程 $it\n\n" + "字😀".repeat(1000) + "\n\n" }
+        val original = TimelineItem("progress", "agentMessage", "", "inProgress",
+            evidence = """{"id":"progress","type":"agentMessage","text":"","phase":"commentary"}""",
+            turnId = "turn", phase = "commentary")
+        fun project(item: TimelineItem, forceActivity: Boolean = false): TimelineDisplayRows =
+            engine.project(listOf(ProgressiveReplyProjection.Row(item.id, listOf(item), forceActivity = forceActivity)))
+        val firstItem = original.appendNative("text", prefix + "尾部", 0L, "inProgress")
+        val first = project(firstItem)
+        assertTrue(first.size > 8)
+        assertEquals("progress", first.first().key)
+        assertEquals(1, first.count { it.lastPage })
+        assertTrue(first.all { it.page!!.blocks.size <= TimelineReplyPages.BLOCKS_PER_PAGE })
+        val updatedItem = firstItem.appendNative("text", "更新", 0L, "inProgress")
+        val updated = project(updatedItem)
+        assertEquals(first.map { it.key }, updated.map { it.key })
+        assertSame(first.first().page, updated.first().page)
+        assertEquals(prefix + "尾部更新", updated.last().row.group.single().text)
+        assertEquals("尾部更新", updated.last().page!!.blocks.last().block.text)
+        val done = project(updatedItem.withStatus("completed"))
+        assertEquals(updated.map { it.key }, done.map { it.key })
+        assertSame(updated.first().page, done.first().page)
+        assertEquals("paragraph", done.last().page!!.blocks.last().block.kind)
+        assertEquals(prefix + "尾部更新", done.last().row.group.single().text)
+        // Completed process groups preserve the existing collapse and display
+        // policy; an independent commentary page cannot take over group actions.
+        assertNull(project(updatedItem.withStatus("completed"), forceActivity = true).single().page)
+    }
+
     @Test fun logicalIndexHandlesThousandsOfPagesWithoutPerPageMap() {
         val row = ProgressiveReplyProjection.Row("answer:含冒号", listOf(TimelineItem("answer", "agentMessage", "text")))
         val pages = List(10000) { i -> ReplyRenderPage(listOf(PreparedReplyBlock.tail("page-$i")), 0) }

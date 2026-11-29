@@ -120,10 +120,16 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
             },
             acquire = {
                 captureTaskOwner()?.let { owner ->
+                    // Login itself can change the account revision before its RPC
+                    // response arrives. Admission checks the original account at
+                    // send time; receipt/cancel belong to the original core and login ID.
+                    val current = { bridge.connectedSession.value == owner.epoch }
                     AccountLoginRequest(
-                        current = { owner.current(this) },
-                        start = { params -> owner.request(this, "account/login/start", params) },
-                        cancel = { params -> owner.request(this, "account/login/cancel", params) }
+                        current = current,
+                        start = { params -> bridge.request("account/login/start", params,
+                            expectedSession = owner.epoch, sendPermit = { owner.current(this) }) },
+                        cancel = { params, owns -> bridge.request("account/login/cancel", params,
+                            expectedSession = owner.epoch, sendPermit = { current() && owns() }) }
                     )
                 }
             },

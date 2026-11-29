@@ -51,4 +51,14 @@ class AccountLoginContractTest {
             .put("loginId", "auth-3").put("success", true), "auth-3")
         assertTrue(success!!.success)
     }
+
+    @Test fun cancelReceiptRequiresTheLockedProtocolStatus() {
+        assertEquals(AccountLoginContract.CancelStatus.Canceled,
+            AccountLoginContract.cancel(JSONObject().put("status", "canceled")))
+        assertEquals(AccountLoginContract.CancelStatus.NotFound,
+            AccountLoginContract.cancel(JSONObject().put("status", "notFound")))
+        for (invalid in listOf(JSONObject(), JSONObject().put("status", true), JSONObject().put("status", "success"))) {
+            assertThrows(IllegalArgumentException::class.java) { AccountLoginContract.cancel(invalid) }
+        }
+    }
 }
