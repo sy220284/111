@@ -47,7 +47,7 @@ class AndroidDynamicToolExecutorTest {
             when (method) {
                 "thread/read" -> JSONObject().put("thread", JSONObject()
                     .put("id", "thread-1").put("name", "Review").put("preview", "summary")
-                    .put("status", JSONObject().put("type", "idle")))
+                    .put("historyMode", "paginated").put("status", JSONObject().put("type", "idle")))
                 "thread/turns/list" -> JSONObject().put("data", JSONArray().put(JSONObject()
                     .put("id", "turn-1").put("status", "completed")))
                 "thread/items/list" -> JSONObject().put("data", JSONArray().put(JSONObject()
@@ -64,6 +64,29 @@ class AndroidDynamicToolExecutorTest {
         assertEquals("Task completed", turns.getJSONObject(0).getJSONArray("items")
             .getJSONObject(0).getString("text"))
         assertEquals(listOf("thread/read", "thread/turns/list", "thread/items/list"), calls)
+    }
+
+    @Test fun readsNonPaginatedTurnsWithoutExtraItemRequests() = runBlocking {
+        val calls = mutableListOf<Pair<String, JSONObject>>()
+        val executor = AndroidDynamicToolExecutor { method, params, _, _ ->
+            calls += method to JSONObject(params.toString())
+            when (method) {
+                "thread/read" -> JSONObject().put("thread", JSONObject()
+                    .put("id", "legacy").put("name", "Legacy history"))
+                "thread/turns/list" -> JSONObject().put("data", JSONArray().put(JSONObject()
+                    .put("id", "turn-legacy").put("status", "completed")
+                    .put("items", JSONArray().put(JSONObject().put("id", "item-legacy")
+                        .put("type", "agentMessage")
+                        .put("content", JSONArray().put(JSONObject().put("text", "Embedded history")))))))
+                else -> error("Unexpected RPC $method")
+            }
+        }
+        val result = executor.execute(prompt("read_thread", JSONObject().put("threadId", "legacy")))
+        assertTrue(result.getBoolean("success"))
+        assertEquals("Embedded history", body(result).getJSONArray("turns")
+            .getJSONObject(0).getJSONArray("items").getJSONObject(0).getString("text"))
+        assertEquals(listOf("thread/read", "thread/turns/list"), calls.map { it.first })
+        assertEquals("full", calls.last().second.getString("itemsView"))
     }
 
     @Test fun createsChildThreadWithInheritedWorkspacePermissionsAndRegisteredTools() = runBlocking {
