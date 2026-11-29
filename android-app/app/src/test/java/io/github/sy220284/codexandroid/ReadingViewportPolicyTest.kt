@@ -29,6 +29,16 @@ class ReadingViewportPolicyTest {
         }
     }
 
+    @Test fun readingPointSurvivesHeaderAndViewportChanges() {
+        with(ReadingViewportPolicy) {
+            assertEquals(170f, anchorTarget(100f, 70f, 40f, 500), 0f)
+            assertEquals(170f, anchorTarget(100f, 70f, 130f, 500), 0f)
+            assertEquals(190f, anchorTarget(100f, 70f, 190f, 500), 0f)
+            assertEquals(149f, anchorTarget(100f, 70f, 100f, 50), 0f)
+            assertEquals(95f, anchorTarget(100f, -5f, 100f, 500), 0f)
+        }
+    }
+
     @Test fun pageReadIdentityDoesNotExistWithoutOwnerAndConnection() {
         assertNull(ConversationReadScope.create(null, 1, 2))
         assertNull(ConversationReadScope.create("a", 1, null))

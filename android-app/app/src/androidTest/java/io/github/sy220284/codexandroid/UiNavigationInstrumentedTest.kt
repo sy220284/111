@@ -1390,10 +1390,30 @@ class UiNavigationInstrumentedTest {
             }
             val viewport = rule.onNodeWithTag("conversation-timeline", useUnmergedTree = true)
             rule.waitUntil(10_000L) { rule.onNodeWithText("表格流式初始末尾").isDisplayed() }
-            viewport.performScrollToNode(hasTestTag("message-table-virtual"))
+            // Seek using real outer touch gestures. A synthetic scrollToNode
+            // while following the tail can be immediately superseded by follow.
             val table = rule.onNodeWithTag("message-table-virtual", useUnmergedTree = true)
-            table.assertIsDisplayed().performTouchInput {
-                swipeUp(startY = height * .8f, endY = height * .2f, durationMillis = 500)
+            fun tableReachable(): Boolean {
+                if (!table.isDisplayed()) return false
+                val node = table.fetchSemanticsNode()
+                return node.boundsInRoot.height >= node.size.height * .8f
+            }
+            var seekSteps = 0
+            while (!tableReachable() && seekSteps++ < 24) {
+                viewport.performTouchInput {
+                    swipe(Offset(width * .03f, height * .30f), Offset(width * .03f, height * .56f),
+                        durationMillis = 500)
+                }
+                rule.waitForIdle()
+            }
+            assertTrue("真实触控后应能读取长表格", tableReachable())
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            val tableBefore = table.fetchSemanticsNode().boundsInRoot
+            val viewportBefore = viewport.fetchSemanticsNode().boundsInRoot
+            viewport.performTouchInput {
+                val x = tableBefore.center.x - viewportBefore.left
+                swipe(Offset(x, tableBefore.top - viewportBefore.top + tableBefore.height * .8f),
+                    Offset(x, tableBefore.top - viewportBefore.top + tableBefore.height * .2f), durationMillis = 500)
             }
             rule.waitForIdle()
             rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
@@ -1404,6 +1424,7 @@ class UiNavigationInstrumentedTest {
                     node.fetchSemanticsNode().boundsInRoot.bottom <= bounds.bottom - 1f &&
                     rule.onNodeWithText("表格阅读锚点 ${i + 1}").isDisplayed()
             }
+            assertTrue("长表格内部必须实际滚动到后续行", row > 1)
             val anchor = rule.onNodeWithText("表格阅读锚点 $row")
             val before = anchor.fetchSemanticsNode().boundsInRoot.top
             val innerBefore = before - bounds.top

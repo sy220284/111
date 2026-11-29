@@ -22,6 +22,14 @@ internal object ReadingViewportPolicy {
     fun resumesFollowing(userScrolled: Boolean, ready: Boolean, canScrollForward: Boolean): Boolean =
         userScrolled && ready && !canScrollForward
 
+    /** Keep the original physical reading point when surrounding UI changes.
+     * A previously clipped line may keep its offset in the unchanged viewport. */
+    fun anchorTarget(originalTop: Float, relativeY: Float, currentTop: Float, currentHeight: Int): Float {
+        val minimum = currentTop + if (originalTop == currentTop) minOf(0f, relativeY) else 0f
+        val maximum = currentTop + (currentHeight - 1).coerceAtLeast(0)
+        return (originalTop + relativeY).coerceIn(minimum, maximum)
+    }
+
     fun measuredScrollRange(viewportSize: Int, maxValue: Int): Boolean =
         viewportSize > 0 && maxValue != Int.MAX_VALUE
 }
