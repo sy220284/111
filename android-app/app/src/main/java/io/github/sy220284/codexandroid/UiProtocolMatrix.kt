@@ -207,7 +207,7 @@ object UiProtocolMatrix {
         ProtocolSurface("item/tool/requestUserInput", ApiExposure.Internal, "审批事件后台", false),
         ProtocolSurface("mcpServer/elicitation/request", ApiExposure.Internal, "MCP 服务/审批", false),
         ProtocolSurface("item/permissions/requestApproval", ApiExposure.Internal, "审批事件后台", false),
-        ProtocolSurface("item/tool/call", ApiExposure.Internal, "审批事件后台", false),
+        ProtocolSurface("item/tool/call", ApiExposure.Internal, "Android 动态工具宿主", false),
         ProtocolSurface("account/chatgptAuthTokens/refresh", ApiExposure.Internal, "账号/额度", false),
         ProtocolSurface("attestation/generate", ApiExposure.Internal, "可信证明后台", false)
     )

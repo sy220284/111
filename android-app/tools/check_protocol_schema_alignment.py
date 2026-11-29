@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check stable client DTO exports and experimental project association.
+"""Check stable client DTO exports and experimental project/dynamic-tool contracts.
 
 Experimental methods are intentionally absent from the stable v2 JSON schema;
 the Rust type is authoritative for their fields and gated capabilities.
@@ -68,6 +68,16 @@ def verify(source: str, schema_dir: Path, thread_source: str,
             errors.append("实验字段 projectId 意外进入稳定 ThreadStartParams Schema")
     if 'put("projectId", projectId)' not in project_contract:
         errors.append("Android 项目请求构造器未携带 projectId")
+    dynamic_tools_experimental = '#[experimental("thread/start.dynamicTools")]'
+    if dynamic_tools_experimental not in thread_source or (
+            "pub dynamic_tools: Option<Vec<DynamicToolSpec>>" not in thread_source):
+        errors.append("Rust ThreadStartParams 缺少实验性 dynamicTools 字段")
+    if stable_start.is_file():
+        fields = json.loads(stable_start.read_text(encoding="utf-8")).get("properties", {})
+        if "dynamicTools" in fields:
+            errors.append("实验字段 dynamicTools 意外进入稳定 ThreadStartParams Schema")
+    if 'put("dynamicTools", AndroidDynamicToolContract.specs())' not in project_contract:
+        errors.append("Android 新会话未注册官方 DynamicToolSpec 宿主工具")
     turn_experimental = '#[experimental("turn/start.collaborationMode")]'
     if turn_experimental not in turn_source or (
             "pub collaboration_mode: Option<CollaborationMode>" not in turn_source):
@@ -99,7 +109,8 @@ def verify(source: str, schema_dir: Path, thread_source: str,
         "stableClientDtoSchemas": stable_dtos,
         "experimentalClientMethods": experimental_client,
         "hostRequestMethods": host,
-        "projectAssociationExperimental": True if not errors else False,
+        "projectAssociationExperimental": experimental_field in thread_source and "pub project_id: Option<String>" in thread_source and 'put("projectId", projectId)' in project_contract,
+        "dynamicToolsHostRegistered": dynamic_tools_experimental in thread_source and 'put("dynamicTools", AndroidDynamicToolContract.specs())' in project_contract,
     }
 
 

@@ -99,7 +99,7 @@ fun CodexShell(vm: CodexViewModel) {
     val status by vm.bridge.status.collectAsStateWithLifecycle()
     val accountRevision by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
     val coreSession by vm.bridge.connectedSession.collectAsStateWithLifecycle()
-    val pendingCount by vm.bridge.prompts.collectProjection { it.size }
+    val pendingCount by vm.bridge.prompts.collectProjection { all -> all.count { it.method != "item/tool/call" } }
     val reduceMotion by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
     // Keep the data owner warm, not an offscreen tree of interactive rows.
     fun drawerHasInput() = drawer.isOpen || drawer.targetValue == DrawerValue.Open || drawer.isAnimationRunning
@@ -504,7 +504,7 @@ private fun ChatNavigationTopBar(
         }
     }
     val otherPendingCount by vm.bridge.prompts.collectProjection { all ->
-        all.size - all.forThread(activeThread).size
+        all.count { it.method != "item/tool/call" } - all.forThread(activeThread).size
     }
     ChatWorkTopBar(
         conversationTitle = conversationTitle,

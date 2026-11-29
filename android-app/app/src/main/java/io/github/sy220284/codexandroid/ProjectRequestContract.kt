@@ -9,9 +9,11 @@ import java.util.UUID
  * Exact Codex app-server v2 project contracts; roots refer only to vetted local dirs.
  */
 object ProjectRequestContract {
-    fun threadStart(cwd: File, projectId: String?, model: String, modelProvider: String? = null): JSONObject {
+    fun threadStart(cwd: File, projectId: String?, model: String, modelProvider: String? = null,
+                    includeDynamicTools: Boolean = true): JSONObject {
         require(cwd.isDirectory && cwd.isAbsolute) { "任务工作目录不可用" }
         return JSONObject().put("cwd", cwd.canonicalPath).apply {
+            if (includeDynamicTools) put("dynamicTools", AndroidDynamicToolContract.specs())
             if (!projectId.isNullOrBlank()) put("projectId", projectId)
             if (model.isNotBlank()) put("model", model)
             if (!modelProvider.isNullOrBlank()) put("modelProvider", modelProvider)

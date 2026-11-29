@@ -984,7 +984,7 @@
     },
     "item/tool/call": {
       "surface": "后台内部",
-      "owner": "审批事件后台",
+      "owner": "Android 动态工具宿主",
       "flag": "常规/内部"
     },
     "account/chatgptAuthTokens/refresh": {

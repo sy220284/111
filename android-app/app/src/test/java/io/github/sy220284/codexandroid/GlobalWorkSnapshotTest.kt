@@ -82,6 +82,14 @@ class GlobalWorkSnapshotTest {
         assertFalse(reading.copy(dataTransferBusy = true).canStartNewTask)
     }
 
+    @Test fun dynamicHostToolCallsBlockCoreReplacementWithoutCountingAsApprovals() {
+        val snapshot = idle().copy(pendingHostOperations = 1)
+        assertTrue(snapshot.hasActiveWork)
+        assertTrue(snapshot.requiresForegroundProtection)
+        assertFalse(snapshot.canDisruptCoreOrData)
+        assertTrue(snapshot.blockReason.contains("宿主工具"))
+    }
+
     @Test fun visibilityOfCurrentConversationCannotHideRunningBackgroundSessions() {
         val background = idle().copy(visibleTurnRunning = false, executingThreads = 1)
         assertTrue(background.hasActiveWork)
