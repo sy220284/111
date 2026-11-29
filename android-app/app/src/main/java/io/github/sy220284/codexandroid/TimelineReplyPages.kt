@@ -10,9 +10,9 @@ internal data class ReplyRenderPage(val blocks: List<PreparedReplyBlock>, val fi
 
 internal data class TimelineDisplayRow(val row: ProgressiveReplyProjection.Row,
     val page: ReplyRenderPage? = null, val pageIndex: Int = 0, val lastPage: Boolean = true) {
-    val key: String get() = if (pageIndex == 0) row.key else continuationKey(row.key, pageIndex)
+    val key: String get() = keyFor(row.key, pageIndex)
     companion object {
-        private fun continuationKey(id: String, index: Int) = "reply-page:${id.length}:$id:$index"
+        fun keyFor(id: String, index: Int) = if (index == 0) id else "reply-page:${id.length}:$id:$index"
     }
 }
 

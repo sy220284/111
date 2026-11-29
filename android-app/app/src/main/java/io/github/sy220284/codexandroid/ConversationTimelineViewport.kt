@@ -16,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -62,6 +63,8 @@ internal fun ConversationTimelineViewport(
     var anchorRowKey by rememberSaveable(thread) { mutableStateOf<String?>(null) }
     var anchorOffset by rememberSaveable(thread) { mutableIntStateOf(0) }
     var restoreAnchor by remember(thread) { mutableStateOf(!followTail && anchorKey != null) }
+    val contentReading = remember(thread) { ReplyContentReading() }
+    var contentAnchor by remember(thread) { mutableStateOf<ReplyContentReading.Anchor?>(null) }
     val mutatingHistory by vm.loading.collectProjection {
         "threadFork:$thread" in it || "threadRevert:$thread" in it
     }
@@ -109,6 +112,7 @@ internal fun ConversationTimelineViewport(
                     restoreAnchor = false
                     anchorKey = null
                     anchorRowKey = null
+                    contentAnchor = null
                     headingRequest = null
                     headingTarget = null
                 }
@@ -130,6 +134,7 @@ internal fun ConversationTimelineViewport(
         var previousCount = -1
         var previousTailSize = -1
         var previousReceipt: TimelineTailReceipt? = null
+        var lastReadingCorrection: ReplyContentReading.Measurement? = null
         // A child scroll can be cancelled by real touch without cancelling this
         // collector. All commands complete here before the next snapshot is read.
         suspend fun execute(block: suspend () -> Unit) {
@@ -155,12 +160,20 @@ internal fun ConversationTimelineViewport(
                 if (logical >= 0) presentation.displayIndex(presentation.rows[logical].key) else -1
             } else direct
             val heading = headingRequest
+            // firstVisibleItemScrollOffset belongs to firstVisibleItemIndex, not a
+            // preceding item visible only inside content padding.
+            val firstKey = info.visibleItemsInfo.firstOrNull { it.index == scroll.firstVisibleItemIndex }?.key as? String
+            val contentDestination = if (mode == ReadingViewportPolicy.Mode.Reading)
+                contentAnchor?.let { contentReading.destination(it, presentation) } else null
+            val contentCandidate = if (mode == ReadingViewportPolicy.Mode.Reading && contentAnchor == null &&
+                !dragging && !scroll.isScrollInProgress) contentReading.capture(firstKey, presentation) else null
             TimelineRenderTarget(currentGroupCount, currentLogicalCount, currentTail, hasOlderPage,
                 info.viewportSize.height, info.totalItemsCount, scroll.isScrollInProgress, mode,
                 expected, tailSize, scroll.canScrollForward, composedTail,
-                info.visibleItemsInfo.firstOrNull()?.key as? String, scroll.firstVisibleItemScrollOffset,
+                firstKey, scroll.firstVisibleItemScrollOffset,
                 anchor, direct, replacement, restoreAnchor, heading,
-                heading?.let { presentation?.headingIndex(it.rowKey, it.heading) } ?: -1)
+                heading?.let { presentation?.headingIndex(it.rowKey, it.heading) } ?: -1,
+                contentCandidate, contentDestination)
         }.collect { sample ->
             val resumed = sample.mode.followsTail && !previousMode.followsTail ||
                 sample.mode == ReadingViewportPolicy.Mode.Returning && previousMode != sample.mode
@@ -183,6 +196,7 @@ internal fun ConversationTimelineViewport(
             previousReceipt = sample.expected
             if (threadChanged) {
                 mode = ReadingViewportPolicy.Mode.Following
+                contentAnchor = null
                 unreadSteps = 0
                 pendingFollow = true
             }
@@ -195,6 +209,7 @@ internal fun ConversationTimelineViewport(
                 restoreAnchor = false
                 anchorKey = null
                 anchorRowKey = null
+                contentAnchor = null
             }
             if (sample.mode != mode) {
                 if (!mode.followsTail) unreadSteps += changed.newSteps
@@ -214,10 +229,33 @@ internal fun ConversationTimelineViewport(
                         userScrolling = false
                         if (ReadingViewportPolicy.resumesFollowing(true, measured && sample.tailSize >= 0, sample.canForward)) {
                             mode = ReadingViewportPolicy.Mode.Following
+                            contentAnchor = null
                             unreadSteps = 0
                             return@collect
                         }
                     }
+                    val destination = sample.contentDestination
+                    if (contentAnchor != null && destination != null && measured) {
+                        val index = destination.index + if (sample.older) 1 else 0
+                        val visible = scroll.layoutInfo.visibleItemsInfo.any { it.index == index && it.key == destination.pageKey }
+                        if (!visible) {
+                            execute { scroll.scrollToItem(index) }
+                        } else destination.measurement?.let { delta ->
+                            if (kotlin.math.abs(delta) <= .5f ||
+                                !(if (delta > 0) scroll.canScrollForward else scroll.canScrollBackward)) {
+                                // After the actual destination is measured, transfer the anchor
+                                // to its new content identity; future appends take the fast path.
+                                contentAnchor = destination.mapped
+                                lastReadingCorrection = null
+                            } else if (destination.receipt !== lastReadingCorrection) {
+                                lastReadingCorrection = destination.receipt
+                                execute { scroll.scrollBy(delta) }
+                            }
+                        }
+                        // A new layout cannot silently replace the user-owned anchor.
+                        return@collect
+                    }
+                    if (contentAnchor != null && destination == null) contentAnchor = null
                     if ((sample.restore || sample.anchor != null && sample.directAnchor < 0) &&
                         sample.replacementAnchor >= 0 && measured) {
                         val replacement = sample.replacementAnchor
@@ -243,6 +281,8 @@ internal fun ConversationTimelineViewport(
                             anchorOffset = sample.firstOffset
                             anchorRowKey = presentation.displayRows[index].row.key
                             restoreAnchor = false
+                            contentAnchor = sample.contentCandidate
+                            lastReadingCorrection = null
                         }
                     }
                 }
@@ -320,7 +360,8 @@ internal fun ConversationTimelineViewport(
                     }
                 }
             }
-        } else LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().testTag("conversation-timeline"), contentPadding = PaddingValues(16.dp),
+        } else LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().testTag("conversation-timeline")
+            .onGloballyPositioned(contentReading::viewportPosition), contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (olderPageVisible) item(key = "timeline-older-pages") {
                 CodexSecondaryButton(
@@ -370,7 +411,8 @@ internal fun ConversationTimelineViewport(
                             if (mode == ReadingViewportPolicy.Mode.Heading) mode = ReadingViewportPolicy.Mode.Reading
                         }
                     }
-                }, LocalReplyFileOpen provides openFile) {
+                }, LocalReplyFileOpen provides openFile,
+                    LocalReplyReadingPage provides display.page?.let { ReplyReadingPageScope(contentReading, row.key, display.pageIndex) }) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val safety = row.group.singleOrNull()?.takeIf { it.kind == "safetyRecourse" }
                 if (safety != null) NativeSafetyRecourseCard(vm, thread, safety,
@@ -422,6 +464,7 @@ internal fun ConversationTimelineViewport(
                         restoreAnchor = false
                         anchorKey = null
                         anchorRowKey = null
+                        contentAnchor = null
                         userScrolling = false
                         mode = ReadingViewportPolicy.Mode.Returning
                     },
@@ -448,6 +491,7 @@ internal fun ConversationTimelineViewport(
                         restoreAnchor = false
                         anchorKey = null
                         anchorRowKey = null
+                        contentAnchor = null
                         userScrolling = false
                         headingTarget = null
                         headingRequest = entry
@@ -503,7 +547,8 @@ private data class TimelineRenderTarget(
     val expected: TimelineTailReceipt?, val tailSize: Int, val canForward: Boolean,
     val receipt: TimelineTailReceipt?, val firstKey: String?, val firstOffset: Int,
     val anchor: String?, val directAnchor: Int, val replacementAnchor: Int, val restore: Boolean,
-    val heading: ReplyHeadingEntry?, val headingIndex: Int
+    val heading: ReplyHeadingEntry?, val headingIndex: Int,
+    val contentCandidate: ReplyContentReading.Anchor?, val contentDestination: ReplyContentReading.Destination?
 )
 
 /** Long jumps never animate through a large historical document. Near jumps

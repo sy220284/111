@@ -17,6 +17,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -247,12 +249,20 @@ internal fun NativeMessageMarkdown(source: String, streaming: Boolean = false) {
 @Composable
 internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
     val blocks = page.blocks
+    val reading = LocalReplyReadingPage.current
     MessageSelectionContainer(blocks) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             var headingIndex = page.firstHeading
             blocks.forEachIndexed { blockIndex, prepared ->
                 val block = prepared.block
+                val blockHeading = if (block.kind == "heading") headingIndex++ else -1
                 key(blockIndex, block.kind) {
+                val measured = remember(reading, blockIndex, prepared) {
+                    reading?.let { ReplyContentReading.Node(it, blockIndex, prepared) }
+                }
+                DisposableEffect(measured) { onDispose { measured?.dispose() } }
+                val reportText: (TextLayoutResult) -> Unit = { measured?.textLayout(it) }
+                val content: @Composable () -> Unit = {
                 CompositionLocalProvider(LocalPreparedReplyBlock provides prepared) {
                 when (block.kind) {
                     "code" -> MessageCodeBlock(block)
@@ -260,7 +270,7 @@ internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
                     "table" -> MessageTable(block)
                     "rule" -> HorizontalDivider(color = Ink.border)
                     "heading" -> {
-                        val index = headingIndex++
+                        val index = blockHeading
                         val navigation = LocalReplyHeadingNavigation.current
                         val requester = remember(index) { BringIntoViewRequester() }
                         LaunchedEffect(navigation, index) {
@@ -284,9 +294,15 @@ internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
                         Text(replyInline(block.text), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                     }
                     "quote" -> MessageQuote(block)
-                    "stream-tail" -> Text(block.text, style = MaterialTheme.typography.bodyLarge)
-                    else -> Text(replyInline(block.text), style = MaterialTheme.typography.bodyLarge)
+                    "stream-tail" -> Text(block.text, style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
+                    else -> Text(replyInline(block.text), style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
                 }
+                }
+                }
+                if (measured == null) content() else key(measured) {
+                    // A changed block receives its own actual layout receipt; an old
+                    // callback must never describe the newly parsed content.
+                    Box(Modifier.fillMaxWidth().onGloballyPositioned(measured::position)) { content() }
                 }
                 }
             }

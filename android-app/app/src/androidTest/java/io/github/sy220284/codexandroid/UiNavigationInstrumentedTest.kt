@@ -1163,10 +1163,12 @@ class UiNavigationInstrumentedTest {
             }
             rule.waitUntil(10_000L) { rule.onNodeWithText("动画流式正文").isDisplayed() }
             val viewport = rule.onNodeWithTag("conversation-timeline", useUnmergedTree = true)
-            viewport.performScrollToIndex(12)
-            viewport.performTouchInput { swipeDown(startY = centerY, endY = centerY + 100f, durationMillis = 500) }
+            // Start one viewport from the actual tail. The previous index 12
+            // exercised the far-jump branch, so it never tested return animation.
+            viewport.performTouchInput { swipeDown(startY = centerY - height * .25f,
+                endY = centerY + height * .35f, durationMillis = 500) }
             rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
-            // Submit the final replacement while the return command is active,
+            // Submit the final replacement while the near return command is active,
             // without waiting for the animated navigation to finish.
             rule.mainClock.autoAdvance = false
             rule.onNodeWithTag("timeline-return-latest").performClick()
@@ -1186,9 +1188,11 @@ class UiNavigationInstrumentedTest {
         val history = (0 until 36).map { i ->
             TimelineItem("scroll-history-$i", "agentMessage", "历史阅读锚点 $i", "completed", turnId = "scroll-turn-$i")
         }
-        val tail = TimelineItem("scroll-tail", "agentMessage", "当前阶段成果", "inProgress", turnId = "scroll-live")
+        val tail = TimelineEventReducer.reduce("item/started", JSONObject().put("turnId", "scroll-live")
+            .put("item", JSONObject().put("id", "scroll-tail").put("type", "agentMessage")
+                .put("text", "当前阶段成果\n\n").put("phase", "final_answer")), emptyList()).single()
         try {
-            rule.runOnUiThread { vm.timeline.value = history + tail }
+            rule.runOnUiThread { vm.activeTurn.value = "scroll-live"; vm.running.value = true; vm.timeline.value = history + tail }
             // Presentation preparation runs outside Compose's idle clock. Wait
             // for its real tail, then address the LazyColumn's own scroll node.
             rule.waitUntil(10_000L) {
@@ -1210,17 +1214,30 @@ class UiNavigationInstrumentedTest {
             reading.assertIsDisplayed()
             val before = reading.fetchSemanticsNode().boundsInRoot.top
             repeat(12) { n ->
-                rule.runOnUiThread { vm.timeline.value = history + tail.copy(text = "当前阶段成果 " + "增量内容 ".repeat(n + 1)) }
+                rule.runOnUiThread {
+                    vm.timeline.value = TimelineEventReducer.reduce("item/agentMessage/delta", JSONObject()
+                        .put("turnId", "scroll-live").put("itemId", "scroll-tail").put("delta", "增量内容 $n\n\n"), vm.timeline.value)
+                }
                 rule.waitForIdle()
+                reading.assertIsDisplayed()
+                assertTrue("逐次追加后历史位置偏移", kotlin.math.abs(reading.fetchSemanticsNode().boundsInRoot.top - before) <= 2f)
             }
             reading.assertIsDisplayed()
             val after = reading.fetchSemanticsNode().boundsInRoot.top
             assertTrue("连续回复期间阅读位置偏移：$before -> $after", kotlin.math.abs(before - after) <= 2f)
             rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed().performClick()
             rule.waitForIdle()
-            rule.onNodeWithText("当前阶段成果", substring = true).assertIsDisplayed()
-            rule.runOnUiThread { vm.timeline.value = history + tail.copy(text = "最终交付已收到", status = "completed") }
-            rule.waitForIdle()
+            rule.waitUntil(10_000L) { rule.onNodeWithText("增量内容 11").isDisplayed() }
+            rule.runOnUiThread {
+                vm.timeline.value = TimelineEventReducer.reduce("item/completed", JSONObject().put("turnId", "scroll-live")
+                    .put("item", JSONObject().put("id", "scroll-tail").put("type", "agentMessage")
+                        .put("text", "最终交付已收到").put("phase", "final_answer")), vm.timeline.value)
+                vm.timeline.value = TimelineEventReducer.reduce("turn/completed", JSONObject().put("turn",
+                    JSONObject().put("id", "scroll-live").put("status", "completed")), vm.timeline.value)
+                vm.running.value = false
+                vm.activeTurn.value = null
+            }
+            rule.waitUntil(10_000L) { rule.onNodeWithText("最终交付已收到").isDisplayed() }
             rule.onNodeWithText("最终交付已收到").assertIsDisplayed()
             // Completing a progressive turn must keep the coordinate origin of the fragment being read.
             val partial = TimelineItem("anchor-partial", "agentMessage", "第一阶段长内容\n\n".repeat(120),
@@ -1228,29 +1245,59 @@ class UiNavigationInstrumentedTest {
             val final = TimelineItem("anchor-final", "agentMessage",
                 (0 until 80).joinToString("\n\n") { "第二阶段阅读位置 $it" }, "inProgress",
                 turnId = "anchor-turn", phase = "final_answer")
-            rule.runOnUiThread { vm.timeline.value = listOf(partial, final) }
+            rule.runOnUiThread {
+                vm.activeTurn.value = "anchor-turn"
+                vm.running.value = true
+                vm.timeline.value = listOf(partial, final)
+            }
             rule.waitUntil(10_000L) {
                 rule.onAllNodesWithText("第二阶段阅读位置", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
             // A logical message can span several lazy pages. Find the actual
             // final fragment instead of treating logical row 1 as physical page 1.
-            viewport.performScrollToNode(hasText("第二阶段阅读位置 0"))
-            viewport.performTouchInput { swipeUp() }
+            viewport.performScrollToNode(hasText("第二阶段阅读位置 40"))
+            viewport.performTouchInput { swipeDown(startY = centerY, endY = centerY + 100f, durationMillis = 500) }
             rule.waitForIdle()
-            val fragmentLabel = (0 until 80).map { "第二阶段阅读位置 $it" }.first { label ->
-                rule.onNodeWithText(label).isDisplayed()
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            val viewportBounds = viewport.fetchSemanticsNode().boundsInRoot
+            val fragmentLabel = (0 until 79).map { "第二阶段阅读位置 $it" }.first { label ->
+                val node = rule.onNodeWithText(label)
+                node.isDisplayed() && node.fetchSemanticsNode().boundsInRoot.top >= viewportBounds.top + 1f &&
+                    rule.onNodeWithText("第二阶段阅读位置 " + (label.substringAfterLast(" ").toInt() + 1)).isDisplayed()
             }
             val fragment = rule.onNodeWithText(fragmentLabel)
             val fragmentBefore = fragment.fetchSemanticsNode().boundsInRoot.top
+            // Insert complete paragraphs ahead of the actual reading point; the
+            // original page index now describes different text. Observe a visible
+            // new marker alongside the retained anchor before measuring each revision.
+            val fragmentIndex = fragmentLabel.substringAfterLast(" ").toInt()
+            val original = final.text.split("\n\n")
+            for (revision in 1..3) {
+                val changed = original.toMutableList().apply {
+                    addAll(0, List(revision * 9) { "新增前文 $revision-$it" })
+                    this[fragmentIndex + revision * 9 + 1] = "相邻段落已更新 $revision"
+                }.joinToString("\n\n")
+                rule.runOnUiThread { vm.timeline.value = listOf(partial, final.copy(text = changed)) }
+                rule.waitUntil(10_000L) {
+                    rule.onNodeWithText("相邻段落已更新 $revision").isDisplayed() && fragment.isDisplayed() &&
+                        kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f
+                }
+                assertTrue("正文变化后阅读锚点偏移", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
+            }
             rule.runOnUiThread {
                 vm.timeline.value = TimelineEventReducer.reduce("turn/completed", org.json.JSONObject().put("turn",
                     org.json.JSONObject().put("id", "anchor-turn").put("status", "completed")), vm.timeline.value)
+                vm.running.value = false
+                vm.activeTurn.value = null
             }
-            rule.waitForIdle()
+            rule.waitUntil(10_000L) {
+                rule.onNodeWithTag("reply-outline").isDisplayed() && fragment.isDisplayed() &&
+                    kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f
+            }
             fragment.assertIsDisplayed()
             assertTrue("回合结束改变了片段阅读位置", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
         } finally {
-            rule.runOnUiThread { vm.timeline.value = emptyList() }
+            rule.runOnUiThread { vm.timeline.value = emptyList(); vm.running.value = false; vm.activeTurn.value = null }
         }
     }
 
