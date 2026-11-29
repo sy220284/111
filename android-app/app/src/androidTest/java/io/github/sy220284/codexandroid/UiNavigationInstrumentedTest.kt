@@ -1548,6 +1548,48 @@ class UiNavigationInstrumentedTest {
         rule.onNodeWithTag("thread-library-sheet").assertDoesNotExist()
     }
 
+    @Test fun staleComposerSubmissionPreservesBothThreadsAndRejectsWrongTurn() {
+        val vm = (rule.activity.application as CodexApplication).session
+        try {
+            rule.runOnIdle {
+                vm.activeThread.value = "ci-submission-original"
+                vm.activeTurn.value = "ci-turn-original"
+                vm.running.value = true
+                vm.editComposerText("ci-submission-original", "原会话未提交指令")
+                vm.editComposerText("ci-submission-other", "另一会话草稿")
+                val owner = vm.composerOwner("ci-submission-original")
+                val draft = requireNotNull(vm.composerDrafts.value[owner])
+                val before = vm.composerDrafts.value
+                val loading = vm.loading.value
+                val busy = vm.steerBusy.value
+
+                vm.activeTurn.value = "ci-turn-new"
+                vm.submitComposerDraft(draft, "steer", "ci-submission-original",
+                    "ci-turn-original", true, owner)
+                assertEquals("任务状态已变化，指令仍保留，请确认发送方式后重试", vm.errors.value["steer"])
+                assertEquals(before, vm.composerDrafts.value)
+                assertEquals(loading, vm.loading.value)
+                assertEquals(busy, vm.steerBusy.value)
+
+                vm.activeThread.value = "ci-submission-other"
+                vm.submitComposerDraft(draft, "queue", "ci-submission-original",
+                    "ci-turn-new", true, owner)
+                assertEquals("任务状态已变化，指令仍保留，请确认发送方式后重试", vm.errors.value["queueWrite"])
+                assertEquals(before, vm.composerDrafts.value)
+                assertEquals(loading, vm.loading.value)
+                assertEquals(busy, vm.steerBusy.value)
+            }
+        } finally {
+            rule.runOnUiThread {
+                vm.running.value = false
+                vm.activeTurn.value = null
+                vm.activeThread.value = null
+                vm.composerDrafts.value = emptyMap()
+                vm.errors.value = vm.errors.value - "steer" - "queueWrite"
+            }
+        }
+    }
+
     @Test fun queueDraftSurvivesClosingAndReopeningSheet() {
         val vm = (rule.activity.application as CodexApplication).session
         rule.runOnUiThread { vm.activeThread.value = "ci-queue-draft" }
