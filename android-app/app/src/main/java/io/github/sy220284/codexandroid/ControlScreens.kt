@@ -116,7 +116,7 @@ fun ApprovalsPage(vm: CodexViewModel) {
 @Composable
 fun ApprovalQuickSheet(vm: CodexViewModel, threadId: String? = null, onDismiss: () -> Unit) {
     val prompts by vm.bridge.prompts.collectProjection { all ->
-        if (threadId == null) all else all.forThread(threadId)
+        if (threadId == null) all.filter { it.method != "item/tool/call" } else all.forThread(threadId)
     }
     ApprovalQuickSheetContent(vm, prompts, onDismiss, includeAudit = threadId == null)
 }
