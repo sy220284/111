@@ -87,8 +87,21 @@ internal class TimelinePresentationEngine {
     private data class History(val grouping: TimelineGrouping, val count: Int,
         val earlier: Boolean, val part: TimelinePresentationPart)
     private var history: History? = null
+    private data class Prepared(val source: List<TimelineItem>, val running: Boolean,
+        val turn: String?, val earlier: Boolean, val result: TimelinePresentation)
+    private var lastPrepared: Prepared? = null
 
     fun project(frame: ActiveConversationContext, hasEarlier: Boolean): TimelinePresentation {
+        // Header/configuration changes do not justify rebuilding the live rows,
+        // maps, page spans or even an index from a plain restored snapshot.
+        val previous = lastPrepared
+        if (previous != null && previous.source === frame.timeline &&
+            previous.running == frame.running && previous.turn == frame.turnId &&
+            previous.earlier == hasEarlier) {
+            val result = previous.result.copy(frame = frame)
+            lastPrepared = previous.copy(result = result)
+            return result
+        }
         val indexed = IndexedTimeline.from(frame.timeline)
         val grouping = indexed.grouping
         val groups = grouping.groups
@@ -102,8 +115,10 @@ internal class TimelinePresentationEngine {
         history = History(grouping, boundary, hasEarlier, prefix)
         val suffix = activeEngine.project(groups.subList(boundary, groups.size), frame.running,
             frame.turnId, hasEarlier && boundary == 0)
-        return TimelinePresentation(frame, prefix, suffix, indexed,
+        val result = TimelinePresentation(frame, prefix, suffix, indexed,
             indexed.lastOrNull { it.kind != "turnOutcome" })
+        lastPrepared = Prepared(frame.timeline, frame.running, frame.turnId, hasEarlier, result)
+        return result
     }
 
     private fun activeBoundary(grouping: TimelineGrouping, running: Boolean, turn: String?): Int {

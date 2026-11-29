@@ -4,6 +4,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TimelineReplyPagesTest {
+    @Test fun streamedReplacementAndUnchangedCompletionKeepTheExactBody() {
+        val engine = TimelineReplyPages()
+        fun project(text: String, status: String): TimelineDisplayRows {
+            val item = TimelineItem("motion-tail", "agentMessage", text, status, turnId = "motion-live")
+            return engine.project(listOf(ProgressiveReplyProjection.Row(item.id, listOf(item))))
+        }
+        val live = project("流式阶段末尾", "inProgress")
+        assertEquals("流式阶段末尾", live.single().page!!.blocks.single().block.text)
+        repeat(10) { n -> project("流式阶段末尾 " + "新增内容 ".repeat(n + 1), "inProgress") }
+        val final = project("流式最终成果", "completed")
+        assertEquals("motion-tail", final.single().key)
+        assertEquals("流式最终成果", final.single().page!!.blocks.single().block.text)
+        assertEquals("paragraph", final.single().page!!.blocks.single().block.kind)
+        assertTrue(final.single().lastPage)
+        val document = ReplyDocumentEngine()
+        val stable = document.prepare("正文\n\n", true)
+        val completed = document.prepare("正文\n\n", false)
+        assertFalse(completed.stable)
+        assertSame(stable.blocks, completed.blocks)
+        assertEquals(stable.prefix, completed.prefix)
+    }
+
     @Test fun completedBlocksHaveStableLazyKeysAndOneActionOwner() {
         val engine = TimelineReplyPages()
         val prefix = (1..36).joinToString("") { "## 标题 $it\n\n正文 $it\n\n" }

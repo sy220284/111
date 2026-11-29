@@ -45,6 +45,22 @@ internal class SidebarUiState(initialIndex: Int = 0, initialOffset: Int = 0) {
     }
 }
 
+/** The fixed sidebar chrome does not own directory subscriptions. Keep the
+ * normal prepared data warm; deactivate the interactive list's composition
+ * while closed, retaining only reusable native layout nodes. */
+@Composable
+internal fun SidebarDirectorySurface(vm: CodexViewModel, onOpenThread: (String) -> Unit,
+    state: SidebarUiState, continuationLabel: String?, active: Boolean, publishDirectory: Boolean) {
+    val normal = collectNormalSessionDirectory(vm, publishDirectory)
+    key(normal.scope.account, normal.scope.session) {
+        ReusableContentHost(active = active) {
+            SidebarSessions(vm, onOpenThread, modifier = Modifier.fillMaxSize(), uiState = state,
+                continuationLabel = continuationLabel, active = active,
+                publishDirectory = publishDirectory, normalDirectory = normal)
+        }
+    }
+}
+
 /** The single session surface: flat list, on-demand search and archive management. */
 @Composable
 internal fun SidebarSessions(
@@ -371,11 +387,11 @@ internal fun SidebarSessionsContent(
     LazyColumn(state = state.scroll, modifier = modifier.fillMaxWidth().testTag("sidebar-thread-list"),
         verticalArrangement = Arrangement.spacedBy(3.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
         grouped.forEach { (label, entries) ->
-            if (label.isNotBlank() && entries.isNotEmpty()) item(key = "session-group:$label") {
+            if (label.isNotBlank() && entries.isNotEmpty()) item(key = "session-group:$label", contentType = "session-group") {
                 Text(label, modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 4.dp),
                     color = Ink.muted, style = MaterialTheme.typography.labelMedium)
             }
-            items(entries, key = SessionListPolicy::id) { row ->
+            items(entries, key = SessionListPolicy::id, contentType = { "session-row" }) { row ->
             val id = SessionListPolicy.id(row)
             val count = approvalsByThread[id] ?: if (id == activeId) pendingApprovals else 0
             val activity = SessionListPolicy.activity(row, liveActivities[id],

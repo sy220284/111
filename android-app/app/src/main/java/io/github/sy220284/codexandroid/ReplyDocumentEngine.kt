@@ -66,9 +66,15 @@ internal class ReplyDocumentEngine {
         val reusable = previous.stable && source.startsWith(previous.prefix)
         val start = if (reusable) previous.prefixLength else 0
         val end = if (streaming) MessageMarkdown.stablePrefixLength(source, start) else source.length
-        if (reusable && end == start && (streaming || previous.stable)) return previous
+        if (reusable && end == start && streaming) return previous
         val prefix = source.substring(0, end)
-        if (!streaming && prefix == previous.prefix) return previous
+        if (!streaming && prefix == previous.prefix) {
+            if (!previous.stable) return previous
+            // A completion with no new characters is still a terminal document.
+            // Reuse its exact committed blocks, but close the streaming prefix.
+            return Document(end, previous.blocks, false, previous.blocks.size) { prefix }
+                .also { previous = it }
+        }
         val suffix = MessageMarkdown.blocks(source.substring(start, end)).map(PreparedReplyBlock::prepare)
         var blocks = if (reusable) previous.blocks else PersistentSequence()
         val reusedCount = blocks.size

@@ -33,7 +33,9 @@ internal class TimelineReplyPages {
         fun prepare(document: ReplyDocumentEngine.Document, tail: List<PreparedReplyBlock>): List<ReplyRenderPage> {
             if (previous !== document) {
                 val old = previous
-                val reuse = old != null && document.reusedBlockCount == old.blocks.size
+                val reuse = old != null && document.reusedBlockCount == old.blocks.size &&
+                    document.blocks.size >= old.blocks.size &&
+                    document.blocks.sameIdentityPrefix(old.blocks, old.blocks.size)
                 if (!reuse) {
                     complete = PersistentSequence()
                     pending = mutableListOf()

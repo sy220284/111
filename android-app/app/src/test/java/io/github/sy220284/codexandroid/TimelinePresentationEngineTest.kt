@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TimelinePresentationEngineTest {
+    @Test fun metadataOnlyUpdatesRetainBothPreparedPartitions() {
+        val timeline = IndexedTimeline.from(listOf(
+            TimelineItem("history", "agentMessage", "历史", "completed", turnId = "previous"),
+            TimelineItem("tail", "agentMessage", "运行", "inProgress", turnId = "current")))
+        val first = ActiveConversationContext(workspace = "/tmp", threadId = "t",
+            turnId = "current", running = true, timeline = timeline)
+        val engine = TimelinePresentationEngine()
+        val a = engine.project(first, false)
+        val b = engine.project(first.copy(diff = "changed", modelProvider = "other"), false)
+        assertSame(a.history, b.history)
+        assertSame(a.active, b.active)
+        assertEquals("changed", b.frame.diff)
+        val updated = timeline.put(timeline.byId("tail")!!.copy(text = "运行更新"))
+        val c = engine.project(first.copy(timeline = updated), false)
+        assertSame(b.history, c.history)
+        assertNotSame(b.active, c.active)
+        assertEquals("运行更新", c.tail!!.text)
+    }
+
     @Test fun activityBudgetPreservesAllRowsAndRunningSteps() {
         val items = (0 until 120).map { i -> TimelineItem("step-$i", "commandExecution", "step",
             if (i == 2 || i == 70) "running" else "completed", turnId = "turn") }

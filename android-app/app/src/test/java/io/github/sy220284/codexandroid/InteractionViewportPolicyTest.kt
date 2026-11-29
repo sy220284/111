@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InteractionViewportPolicyTest {
+    @Test fun longReturnUsesDirectPositionWithoutTraversingHistory() {
+        with(TimelineViewportPolicy) {
+            assertTrue(animateReturn(30, 6, 32))
+            assertTrue(animateReturn(30, 6, 36))
+            assertFalse(animateReturn(30, 6, 37))
+            assertFalse(animateReturn(30, 6, 100000))
+            assertFalse(animateReturn(-1, 0, 0))
+            assertFalse(animateReturn(32, 6, 32))
+            assertTrue(TimelineViewportPolicy.Mode.Following.followsTail)
+            assertTrue(TimelineViewportPolicy.Mode.Returning.followsTail)
+            assertFalse(TimelineViewportPolicy.Mode.Reading.followsTail)
+            assertFalse(TimelineViewportPolicy.Mode.Heading.followsTail)
+        }
+    }
+
     @Test fun olderPageEntryDoesNotOffsetLatestMessageIncorrectly() {
         assertEquals(-1, TimelineViewportPolicy.latestIndex(0, true))
         assertEquals(2, TimelineViewportPolicy.latestIndex(3, false))

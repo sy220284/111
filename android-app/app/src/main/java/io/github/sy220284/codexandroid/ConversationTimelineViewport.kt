@@ -42,17 +42,20 @@ internal fun ConversationTimelineViewport(
     val answerVersions by vm.answerVersions.state.collectAsStateWithLifecycle()
     val reducedMotion by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
     val scroll = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    var followTail by rememberSaveable { mutableStateOf(true) }
-    var autoScrolling by remember { mutableStateOf(false) }
+    var mode by rememberSaveable { mutableStateOf(TimelineViewportPolicy.Mode.Following) }
+    val followTail = mode.followsTail
+    var executingScroll by remember { mutableStateOf(false) }
     var userScrolling by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
     var lastKnownStepCount by rememberSaveable { mutableIntStateOf(0) }
     var lastKnownTail by remember { mutableStateOf<TimelineItem?>(null) }
     var unreadSteps by rememberSaveable { mutableIntStateOf(0) }
     var observedThread by remember { mutableStateOf(thread) }
     var turnAction by remember(thread) { mutableStateOf<Pair<TimelineItem, MessageTurnAction>?>(null) }
     var outlineOpen by remember(thread) { mutableStateOf(false) }
+    var headingRequest by remember(thread) { mutableStateOf<ReplyHeadingEntry?>(null) }
     var headingTarget by remember(thread) { mutableStateOf<ReplyHeadingEntry?>(null) }
+    var composedTail by remember(thread) { mutableStateOf<TimelineTailReceipt?>(null) }
     var filePreview by remember(thread) { mutableStateOf<ModelPreviewRequest?>(null) }
     var remoteDelivery by remember(thread) { mutableStateOf<RemoteDeliveryRequest?>(null) }
     var anchorKey by rememberSaveable(thread) { mutableStateOf<String?>(null) }
@@ -85,139 +88,197 @@ internal fun ConversationTimelineViewport(
     val logicalGroups = rows.size + recoveryCount
     val latestIndex = TimelineViewportPolicy.latestIndex(visibleGroups, olderPageVisible)
 
-    // 被动内容增长不能被误判为用户离开底部；主动滚动时才暂停跟随。
-    LaunchedEffect(scroll) {
-        scroll.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start) {
-                userScrolling = true
-                followTail = false
-                restoreAnchor = false
-            }
-        }
-    }
-    LaunchedEffect(scroll) {
-        snapshotFlow { Triple(scroll.isScrollInProgress, scroll.canScrollForward, autoScrolling) }
-            .collect { (scrolling, canForward, automatic) ->
-                if (scrolling && scroll.isScrollInProgress && !automatic && !autoScrolling) {
-                    userScrolling = true
-                    followTail = false
-                    restoreAnchor = false
-                } else if (!scrolling && userScrolling && !automatic) {
-                    userScrolling = false
-                    if (!canForward && scroll.layoutInfo.totalItemsCount > 0) {
-                        followTail = true
-                        unreadSteps = 0
-                    }
-                }
-            }
-    }
     val hasOlderPage by rememberUpdatedState(olderPageVisible)
     val currentGroupCount by rememberUpdatedState(visibleGroups)
     val currentTailKey by rememberUpdatedState(if (recoveryCount > 0) "answer-version-recovery" else displayRows.lastOrNull()?.key)
     val currentTail by rememberUpdatedState(if (contextLoading) null else projection?.tail)
     val currentLogicalCount by rememberUpdatedState(logicalGroups)
     val currentPresentation by rememberUpdatedState(if (contextLoading) null else projection)
+    val currentReducedMotion by rememberUpdatedState(reducedMotion)
+
+    // Touch input only changes intent. Native MutatorMutex cancels a competing
+    // programmatic scroll; every programmatic position change below has one owner.
     LaunchedEffect(scroll, thread) {
-        snapshotFlow { Triple(scroll.isScrollInProgress, scroll.layoutInfo.visibleItemsInfo.firstOrNull()?.key,
-            scroll.firstVisibleItemScrollOffset) }.collect { (scrolling, key, offset) ->
-            if (!scrolling && !followTail && !restoreAnchor && !autoScrolling && key is String && key != "timeline-older-pages") {
-                anchorKey = key; anchorOffset = offset
-                val presentation = currentPresentation
-                anchorRowKey = presentation?.displayRows?.getOrNull(presentation.displayIndex(key))?.row?.key
-            }
-        }
-    }
-    LaunchedEffect(displayRows, followTail, contextLoading) {
-        val anchor = anchorKey
-        if (!contextLoading && !followTail && !scroll.isScrollInProgress && anchor != null &&
-            (restoreAnchor || projection?.displayIndex(anchor) == -1)) {
-            val direct = projection?.displayIndex(anchor) ?: -1
-            val logical = if (direct < 0) ReplyReadingNavigation.replacementIndex(rows, anchorRowKey ?: anchor) else -1
-            val replacement = if (direct >= 0) direct else if (logical >= 0) projection?.displayIndex(rows[logical].key) ?: -1 else -1
-            if (replacement in displayRows.indices) {
-                autoScrolling = true
-                try {
-                    scroll.scrollToItem(replacement + if (olderPageVisible) 1 else 0, anchorOffset.coerceAtLeast(0))
-                    anchorKey = displayRows[replacement].key
-                    anchorRowKey = displayRows[replacement].row.key
+        scroll.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    dragging = true
+                    userScrolling = true
+                    mode = TimelineViewportPolicy.Mode.Reading
                     restoreAnchor = false
-                } finally { autoScrolling = false }
+                    headingRequest = null
+                    headingTarget = null
+                }
+                is DragInteraction.Stop, is DragInteraction.Cancel -> dragging = false
             }
         }
     }
-    var previousViewportHeight by remember { mutableIntStateOf(0) }
-    var previousOlderPage by remember { mutableStateOf(false) }
-    var previousMeasuredCount by remember { mutableIntStateOf(-1) }
-    var previousTailSize by remember { mutableIntStateOf(-1) }
+
     LaunchedEffect(scroll, thread, contextLoading) {
         if (contextLoading) return@LaunchedEffect
-        var pendingFollow = followTail
-        var previousFollowing = followTail
-        // One collector owns automatic follow. Read one actual layout snapshot
-        // and confirm both the newest row's identity and its geometry.
+        // A directory request cannot survive disposal without its actual heading.
+        if (mode == TimelineViewportPolicy.Mode.Heading && headingRequest == null && headingTarget == null)
+            mode = TimelineViewportPolicy.Mode.Reading
+        var pendingFollow = mode.followsTail
+        var previousMode = mode
+        var previousHeight = 0
+        var previousOlder = false
+        var previousCount = -1
+        var previousTailSize = -1
+        var previousKey: String? = null
+        // A child scroll can be cancelled by real touch without cancelling this
+        // collector. All commands complete here before the next snapshot is read.
+        suspend fun execute(block: suspend () -> Unit) {
+            executingScroll = true
+            try { kotlinx.coroutines.coroutineScope { launch { block() } } }
+            finally { executingScroll = false }
+        }
         snapshotFlow {
             val info = scroll.layoutInfo
-            val index = TimelineViewportPolicy.latestIndex(currentGroupCount, hasOlderPage)
+            val target = TimelineViewportPolicy.latestIndex(currentGroupCount, hasOlderPage)
+            val tailKey = currentTailKey
             val tailSize = info.visibleItemsInfo.lastOrNull {
-                it.index == index && it.key == currentTailKey
+                it.index == target && it.key == tailKey
             }?.size ?: -1
+            val presentation = currentPresentation
+            val anchor = anchorKey
+            val direct = if (mode == TimelineViewportPolicy.Mode.Reading && anchor != null)
+                presentation?.displayIndex(anchor) ?: -1 else -1
+            val replacement = if (mode == TimelineViewportPolicy.Mode.Reading && anchor != null &&
+                direct < 0 && presentation != null && !dragging && !scroll.isScrollInProgress) {
+                val logical = ReplyReadingNavigation.replacementIndex(presentation.rows, anchorRowKey ?: anchor)
+                if (logical >= 0) presentation.displayIndex(presentation.rows[logical].key) else -1
+            } else direct
+            val heading = headingRequest
             TimelineRenderTarget(currentGroupCount, currentLogicalCount, currentTail, hasOlderPage,
-                info.viewportSize.height, info.totalItemsCount, scroll.isScrollInProgress,
-                followTail, tailSize, scroll.canScrollForward, autoScrolling)
-        }.collect { (count, logicalCount, tail, older, viewportHeight, measuredCount, scrolling, following, tailSize, canForward, automatic) ->
-                val resumedFollowing = following && !previousFollowing
-                previousFollowing = following
-                val viewportChanged = viewportHeight != previousViewportHeight || older != previousOlderPage ||
-                    measuredCount != previousMeasuredCount || TimelineViewportPolicy.tailResized(previousTailSize, tailSize)
-                previousMeasuredCount = measuredCount
-                previousTailSize = tailSize
-                previousViewportHeight = viewportHeight
-                previousOlderPage = older
-                val threadChanged = observedThread != thread
-                val collapsed = logicalCount < lastKnownStepCount
-                val change = TimelineViewportPolicy.change(lastKnownStepCount, lastKnownTail, logicalCount, tail)
-                observedThread = thread
-                lastKnownStepCount = logicalCount
-                lastKnownTail = tail
-                if (threadChanged) {
-                    followTail = true
-                    unreadSteps = 0
+                info.viewportSize.height, info.totalItemsCount, scroll.isScrollInProgress, mode,
+                tailKey, tailSize, scroll.canScrollForward, dragging, composedTail,
+                info.visibleItemsInfo.firstOrNull()?.key as? String, scroll.firstVisibleItemScrollOffset,
+                anchor, direct, replacement, restoreAnchor, heading,
+                heading?.let { presentation?.headingIndex(it.rowKey, it.heading) } ?: -1)
+        }.collect { sample ->
+            val resumed = sample.mode.followsTail && !previousMode.followsTail ||
+                sample.mode == TimelineViewportPolicy.Mode.Returning && previousMode != sample.mode
+            previousMode = sample.mode
+            val changed = TimelineViewportPolicy.change(lastKnownStepCount, lastKnownTail,
+                sample.logicalCount, sample.tail)
+            val collapsed = sample.logicalCount < lastKnownStepCount
+            val threadChanged = observedThread != thread
+            observedThread = thread
+            lastKnownStepCount = sample.logicalCount
+            lastKnownTail = sample.tail
+            val target = TimelineViewportPolicy.latestIndex(sample.count, sample.older)
+            val geometryChanged = sample.viewportHeight != previousHeight || sample.older != previousOlder ||
+                sample.measuredCount != previousCount || sample.tailKey != previousKey ||
+                TimelineViewportPolicy.tailResized(previousTailSize, sample.tailSize)
+            previousHeight = sample.viewportHeight
+            previousOlder = sample.older
+            previousCount = sample.measuredCount
+            previousTailSize = sample.tailSize
+            previousKey = sample.tailKey
+            if (threadChanged) {
+                mode = TimelineViewportPolicy.Mode.Following
+                unreadSteps = 0
+                pendingFollow = true
+                return@collect
+            }
+            // Ignore a queued observation of a scroll that has already ended.
+            // Native accessibility/keyboard scrolling also takes reading ownership.
+            if (sample.scrolling && scroll.isScrollInProgress && !executingScroll &&
+                mode != TimelineViewportPolicy.Mode.Heading) {
+                userScrolling = true
+                mode = TimelineViewportPolicy.Mode.Reading
+                restoreAnchor = false
+            }
+            if (sample.mode != mode) {
+                if (!mode.followsTail) unreadSteps += changed.newSteps
+                return@collect
+            }
+            if (!mode.followsTail) {
+                pendingFollow = false
+                unreadSteps += changed.newSteps
+            } else {
+                pendingFollow = pendingFollow || resumed || changed.changed || collapsed || geometryChanged
+            }
+            if (dragging || scroll.isScrollInProgress) return@collect
+            val measured = TimelineViewportPolicy.measuredTargetReady(target, sample.measuredCount, sample.viewportHeight)
+            val atEnd = measured && sample.tailSize >= 0 && !sample.canForward
+            when (mode) {
+                TimelineViewportPolicy.Mode.Reading -> {
+                    if (userScrolling) {
+                        userScrolling = false
+                        if (atEnd) {
+                            mode = TimelineViewportPolicy.Mode.Following
+                            unreadSteps = 0
+                            return@collect
+                        }
+                    }
+                    if ((sample.restore || sample.anchor != null && sample.directAnchor < 0) &&
+                        sample.replacementAnchor >= 0 && measured) {
+                        val replacement = sample.replacementAnchor
+                        val presentation = currentPresentation
+                        val row = presentation?.displayRows?.getOrNull(replacement)
+                        if (row != null) {
+                            execute { scroll.scrollToItem(replacement + if (sample.older) 1 else 0,
+                                anchorOffset.coerceAtLeast(0)) }
+                            if (mode == TimelineViewportPolicy.Mode.Reading && !userScrolling) {
+                                anchorKey = row.key
+                                anchorRowKey = row.row.key
+                                restoreAnchor = false
+                            }
+                        }
+                    } else if (!sample.restore && sample.firstKey != null &&
+                        sample.firstKey != "timeline-older-pages") {
+                        val presentation = currentPresentation
+                        // Do not replace a missing anchor with an unrelated row
+                        // before its new projection has been located.
+                        if (presentation != null && presentation.displayIndex(sample.firstKey) >= 0) {
+                            anchorKey = sample.firstKey
+                            anchorOffset = sample.firstOffset
+                            anchorRowKey = presentation.displayRows[presentation.displayIndex(sample.firstKey)].row.key
+                        }
+                    }
                 }
-                val target = TimelineViewportPolicy.latestIndex(count, older)
-                if (!following || !followTail) {
-                    pendingFollow = false
-                    unreadSteps += change.newSteps
-                } else {
-                    // Preserve a request until the actual lazy layout has measured the
-                    // new item count. Visibility changes caused by scrolling cannot
-                    // create a fresh request and pull a reader away from history.
-                    pendingFollow = pendingFollow || resumedFollowing || threadChanged || change.changed || viewportChanged || collapsed
-                    if (pendingFollow && followTail && !automatic && !autoScrolling && !scrolling && !scroll.isScrollInProgress) {
-                        // The next measured geometry, not a frame-clock tick or a
-                        // cancelled scroll coroutine, acknowledges a follow request.
-                        when (TimelineViewportPolicy.followAction(target, measuredCount, viewportHeight, tailSize, canForward)) {
-                            TimelineViewportPolicy.FollowAction.Await -> Unit
-                            TimelineViewportPolicy.FollowAction.RequestTarget -> {
-                                // Compose owns this request at the next lazy remeasure.
-                                // Keep pendingFollow until the requested item is measured.
-                                scroll.requestScrollToItem(target)
-                            }
-                            TimelineViewportPolicy.FollowAction.AlignTail -> {
-                                autoScrolling = true
-                                try {
-                                    kotlinx.coroutines.coroutineScope {
-                                        launch { scroll.scrollToLatest(target, animate = false) }
-                                    }
-                                } finally { autoScrolling = false }
-                            }
-                            TimelineViewportPolicy.FollowAction.AtEnd -> {
+                TimelineViewportPolicy.Mode.Heading -> {
+                    val heading = sample.heading
+                    if (heading != null && sample.headingIndex >= 0 && measured) {
+                        execute { scroll.scrollToItem(sample.headingIndex + if (sample.older) 1 else 0) }
+                        if (mode == TimelineViewportPolicy.Mode.Heading && headingRequest == heading) {
+                            headingRequest = null
+                            headingTarget = heading
+                        }
+                    } else if (heading != null && sample.headingIndex < 0 && measured) {
+                        headingRequest = null
+                        mode = TimelineViewportPolicy.Mode.Reading
+                    }
+                }
+                TimelineViewportPolicy.Mode.Following, TimelineViewportPolicy.Mode.Returning -> {
+                    if (mode == TimelineViewportPolicy.Mode.Returning) pendingFollow = true
+                    if (!pendingFollow) return@collect
+                    when (TimelineViewportPolicy.followAction(target, sample.measuredCount,
+                        sample.viewportHeight, sample.tailSize, sample.canForward)) {
+                        TimelineViewportPolicy.FollowAction.Await -> Unit
+                        TimelineViewportPolicy.FollowAction.RequestTarget, TimelineViewportPolicy.FollowAction.AlignTail -> {
+                            val animate = mode == TimelineViewportPolicy.Mode.Returning && !currentReducedMotion
+                            execute { scroll.scrollToLatest(target, animate) }
+                            // Retain follow intent across all later layouts, even
+                            // when a final reply replaces text during the movement.
+                            if (mode == TimelineViewportPolicy.Mode.Returning)
+                                mode = TimelineViewportPolicy.Mode.Following
+                        }
+                        TimelineViewportPolicy.FollowAction.AtEnd -> {
+                            // Matching count/key alone can describe the previous
+                            // streaming body. Confirm its actual composed revision.
+                            if (sample.receipt == TimelineTailReceipt(sample.tailKey, sample.tail)) {
                                 pendingFollow = false
                                 unreadSteps = 0
+                                mode = TimelineViewportPolicy.Mode.Following
                             }
                         }
                     }
                 }
             }
+        }
     }
     BoxWithConstraints(modifier.fillMaxWidth().clipToBounds()) {
         if (contextLoading || frame == null) {
@@ -288,8 +349,17 @@ internal fun ConversationTimelineViewport(
                         }
                     } else null
                 }
+                if (display.key == currentTailKey) {
+                    val receipt = TimelineTailReceipt(display.key, projection?.tail)
+                    SideEffect { composedTail = receipt }
+                }
                 CompositionLocalProvider(LocalReplyHeadingNavigation provides heading?.let { entry ->
-                    ReplyHeadingNavigation(entry.heading) { headingTarget = null }
+                    ReplyHeadingNavigation(entry.heading) {
+                        if (headingTarget == entry) {
+                            headingTarget = null
+                            if (mode == TimelineViewportPolicy.Mode.Heading) mode = TimelineViewportPolicy.Mode.Reading
+                        }
+                    }
                 }, LocalReplyFileOpen provides openFile) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val safety = row.group.singleOrNull()?.takeIf { it.kind == "safetyRecourse" }
@@ -320,6 +390,8 @@ internal fun ConversationTimelineViewport(
                 }
             }
             if (fallbackVersion != null) item(key = "answer-version-recovery") {
+                val receipt = TimelineTailReceipt("answer-version-recovery", projection?.tail)
+                SideEffect { composedTail = receipt }
                 Column { Text(if (busy) "正在生成此版本" else "此版本尚无完整回答", color = Ink.muted, style = MaterialTheme.typography.labelMedium)
                     AnswerVersionSwitcher(fallbackVersion, if (canSwitchVersion) ({ target -> vm.chooseThread(target) }) else null, "recovery") }
             }
@@ -333,22 +405,12 @@ internal fun ConversationTimelineViewport(
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(bottom = 10.dp).heightIn(min = 48.dp)
                     .testTag("timeline-return-latest")
-                    .clickable(enabled = !autoScrolling) {
-                        if (autoScrolling) return@clickable
-                        scope.launch {
-                            followTail = true
-                            restoreAnchor = false
-                            userScrolling = false
-                            autoScrolling = true
-                            try {
-                                // One intentional animated return; the collector
-                                // acknowledges the latest measured tail or continues
-                                // following if another streamed row arrived meanwhile.
-                                scroll.scrollToLatest(latestIndex, animate = !reducedMotion)
-                            } finally {
-                                autoScrolling = false
-                            }
-                        }
+                    .clickable(enabled = mode != TimelineViewportPolicy.Mode.Returning && !executingScroll) {
+                        headingRequest = null
+                        headingTarget = null
+                        restoreAnchor = false
+                        userScrolling = false
+                        mode = TimelineViewportPolicy.Mode.Returning
                     },
                 shape = RoundedCornerShape(99.dp),
                 color = Ink.canvas,
@@ -369,9 +431,12 @@ internal fun ConversationTimelineViewport(
                 else if (outline.orEmpty().isEmpty()) item { Text("当前回答没有标题") }
                 items(outline.orEmpty()) { entry ->
                     CodexTextAction(onClick = {
-                        outlineOpen = false; followTail = false
-                        val index = projection?.headingIndex(entry.rowKey, entry.heading) ?: -1
-                        if (index >= 0) scope.launch { scroll.scrollToItem(index + if (olderPageVisible) 1 else 0); headingTarget = entry }
+                        outlineOpen = false
+                        restoreAnchor = false
+                        userScrolling = false
+                        headingTarget = null
+                        headingRequest = entry
+                        mode = TimelineViewportPolicy.Mode.Heading
                     }, modifier = Modifier.fillMaxWidth().padding(start = ((entry.level - 1).coerceIn(0, 3) * 8).dp)) {
                         Text(entry.title, Modifier.fillMaxWidth())
                     }
@@ -415,25 +480,35 @@ internal fun ConversationTimelineViewport(
     }
 }
 
+private data class TimelineTailReceipt(val key: String?, val item: TimelineItem?)
+
 private data class TimelineRenderTarget(
     val count: Int, val logicalCount: Int, val tail: TimelineItem?, val older: Boolean, val viewportHeight: Int,
-    val measuredCount: Int, val scrolling: Boolean, val following: Boolean, val tailSize: Int,
-    val canScrollForward: Boolean, val automatic: Boolean
+    val measuredCount: Int, val scrolling: Boolean, val mode: TimelineViewportPolicy.Mode,
+    val tailKey: String?, val tailSize: Int, val canForward: Boolean, val dragging: Boolean,
+    val receipt: TimelineTailReceipt?, val firstKey: String?, val firstOffset: Int,
+    val anchor: String?, val directAnchor: Int, val replacementAnchor: Int, val restore: Boolean,
+    val heading: ReplyHeadingEntry?, val headingIndex: Int
 )
 
-/** 末项可能是长流式消息，滚动到末项后还要让消息尾部可见。 */
+/** Long jumps never animate through a large historical document. Near jumps
+ * retain native animation, then align the final measured item's bottom. */
 private suspend fun LazyListState.scrollToLatest(index: Int, animate: Boolean) {
     if (index < 0) return
-    // Streaming changes often extend the already visible last item. Avoid jumping to its start.
-    if (layoutInfo.visibleItemsInfo.none { it.index == index }) {
-        if (animate) animateScrollToItem(index) else scrollToItem(index)
+    val before = layoutInfo.visibleItemsInfo
+    if (before.none { it.index == index }) {
+        val last = before.lastOrNull()?.index ?: -1
+        if (animate && TimelineViewportPolicy.animateReturn(last, before.size, index))
+            animateScrollToItem(index)
+        else scrollToItem(index)
     }
     val info = layoutInfo
     val last = info.visibleItemsInfo.lastOrNull { it.index == index } ?: return
     val remaining = (last.offset + last.size - info.viewportEndOffset +
         info.afterContentPadding).coerceAtLeast(0)
     if (remaining > 0 && canScrollForward) {
-        if (animate) animateScrollBy(remaining.toFloat()) else scrollBy(remaining.toFloat())
+        if (animate && remaining <= info.viewportSize.height) animateScrollBy(remaining.toFloat())
+        else scrollBy(remaining.toFloat())
     }
 }
 

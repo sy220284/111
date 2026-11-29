@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NavigationPolicyTest {
+    @Test fun pendingDrawerNavigationHasOneTransactionAndLatestIntentWins() {
+        val empty = NavigationPolicy.Pending()
+        assertTrue(empty.empty)
+        val page = empty.withPage("chat")
+        val contextual = page.withSheet("goals")
+        assertEquals("chat", contextual.page)
+        assertEquals("goals", contextual.sheet)
+        val newer = contextual.withPage("settings")
+        assertEquals("settings", newer.page)
+        assertNull(newer.sheet)
+        assertEquals("status", empty.withSheet("status").sheet)
+        assertTrue(NavigationPolicy.Pending().empty)
+    }
+
     @Test fun onlyCommittedDestinationsExtendPageHistory() {
         val original = listOf("chat")
         val visited = NavigationPolicy.commitPageHistory(original, "settings")

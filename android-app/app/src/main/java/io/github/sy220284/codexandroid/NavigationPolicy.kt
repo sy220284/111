@@ -31,6 +31,14 @@ object NavigationPolicy {
     }.fold(emptyList()) { history, route ->
         if (history.lastOrNull() == route) history else history + route
     }
+    /** One pending transaction. A page selection supersedes any previous sheet;
+     * a contextual sheet may follow the pending page after selecting a thread. */
+    internal data class Pending(val page: String? = null, val sheet: String? = null) {
+        val empty: Boolean get() = page == null && sheet == null
+        fun withPage(route: String) = Pending(page = route)
+        fun withSheet(route: String) = copy(sheet = route)
+    }
+
     /** A queued drawer destination is not a visited page. Only commit an
      * actual destination, deduplicate consecutive entries and retain the existing bound. */
     internal fun commitPageHistory(history: List<String>, destination: String): List<String> =

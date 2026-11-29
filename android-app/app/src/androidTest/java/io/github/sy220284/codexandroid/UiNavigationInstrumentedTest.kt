@@ -1135,6 +1135,38 @@ class UiNavigationInstrumentedTest {
         }
     }
 
+    @Test fun finalReplyDuringReturnAnimationStaysVisible() {
+        val vm = (rule.activity.application as CodexApplication).session
+        val originalMotion = UiPreferences.reducedMotion.value
+        val history = (0 until 32).map { i ->
+            TimelineItem("motion-regression-$i", "agentMessage", "动画历史 $i", "completed", turnId = "motion-$i")
+        }
+        val tail = TimelineItem("motion-regression-tail", "agentMessage", "动画流式正文", "inProgress", turnId = "motion-live")
+        try {
+            rule.runOnUiThread {
+                UiPreferences.setReducedMotion(false)
+                vm.timeline.value = history + tail
+            }
+            rule.waitUntil(10_000L) { rule.onNodeWithText("动画流式正文").isDisplayed() }
+            val viewport = rule.onNodeWithTag("conversation-timeline", useUnmergedTree = true)
+            viewport.performScrollToIndex(12)
+            viewport.performTouchInput { swipeDown(startY = centerY, endY = centerY + 100f, durationMillis = 500) }
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            // Submit the final replacement while the return command is active,
+            // without waiting for the animated navigation to finish.
+            rule.mainClock.autoAdvance = false
+            rule.onNodeWithTag("timeline-return-latest").performClick()
+            rule.mainClock.advanceTimeByFrame()
+            rule.runOnUiThread { vm.timeline.value = history + tail.copy(text = "动画期间最终成果", status = "completed") }
+            rule.mainClock.autoAdvance = true
+            rule.waitUntil(15_000L) { rule.onNodeWithText("动画期间最终成果").isDisplayed() }
+            rule.onNodeWithText("动画期间最终成果").assertIsDisplayed()
+        } finally {
+            rule.mainClock.autoAdvance = true
+            rule.runOnUiThread { UiPreferences.setReducedMotion(originalMotion); vm.timeline.value = emptyList() }
+        }
+    }
+
     @Test fun progressiveLongReplyKeepsReadingAnchorAndReturnsToTail() {
         val vm = (rule.activity.application as CodexApplication).session
         val history = (0 until 36).map { i ->

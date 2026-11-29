@@ -4,6 +4,17 @@ package io.github.sy220284.codexandroid
 internal object TimelineViewportPolicy {
     data class Change(val changed: Boolean, val newSteps: Int)
 
+    /** Reading and explicit heading navigation never yield to passive updates. */
+    enum class Mode(val followsTail: Boolean) {
+        Following(true), Reading(false), Returning(true), Heading(false)
+    }
+
+    /** One viewport of nearby items is enough for a meaningful smooth return.
+     * Further targets use native direct positioning, independent of history size. */
+    fun animateReturn(lastVisible: Int, visibleCount: Int, target: Int): Boolean =
+        lastVisible >= 0 && visibleCount > 0 && target > lastVisible &&
+            target.toLong() - lastVisible <= visibleCount.toLong()
+
     fun latestIndex(size: Int, olderPageVisible: Boolean): Int =
         if (size <= 0) -1 else size - 1 + if (olderPageVisible) 1 else 0
 
