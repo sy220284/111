@@ -48,6 +48,7 @@ class RpcEnvelopeRouterTest {
             "item/fileChange/requestApproval",
             "item/permissions/requestApproval",
             "item/tool/requestUserInput",
+            "item/fileChange/requestApproval",
             "mcpServer/elicitation/request",
             "item/tool/call",
             "account/chatgptAuthTokens/refresh",
