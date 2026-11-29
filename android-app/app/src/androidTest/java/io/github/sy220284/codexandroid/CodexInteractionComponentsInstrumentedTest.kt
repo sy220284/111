@@ -44,7 +44,8 @@ class CodexInteractionComponentsInstrumentedTest {
             for (dark in listOf(false, true)) {
                 rule.runOnIdle { UiPreferences.setThemeMode(if (dark) UiThemeMode.Dark else UiThemeMode.Light) }
                 val pixels = rule.onNodeWithTag("theme-canvas-probe").captureToImage().toPixelMap()
-                assertEquals(Ink.canvas.toArgb(), pixels[pixels.width / 2, pixels.height / 2].toArgb())
+                assertEquals(dark, UiPreferences.darkMode.value)
+                assertEquals(themePreviewPalette(dark).background.toArgb(), pixels[pixels.width / 2, pixels.height / 2].toArgb())
             }
         } finally {
             rule.runOnIdle { UiPreferences.setThemeMode(original) }

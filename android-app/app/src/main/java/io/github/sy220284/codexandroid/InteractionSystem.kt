@@ -335,19 +335,7 @@ fun CodexRecoveryState(
             val diagnostics: @Composable (Modifier) -> Unit = { actionModifier ->
                 CodexSecondaryButton(onClick = onDiagnostics, modifier = actionModifier) { Text("查看诊断") }
             }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                if (CodexViewportPolicy.fitsActions(maxWidth.value, codexEffectiveFontScale(), 2, 132f)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        retry(Modifier.weight(1f))
-                        diagnostics(Modifier.weight(1f))
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        retry(Modifier.fillMaxWidth())
-                        diagnostics(Modifier.fillMaxWidth())
-                    }
-                }
-            }
+            CodexAdaptiveActions(first = retry, second = diagnostics)
         }
     }
 }
