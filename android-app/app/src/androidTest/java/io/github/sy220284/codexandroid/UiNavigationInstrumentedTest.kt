@@ -1168,11 +1168,21 @@ class UiNavigationInstrumentedTest {
             viewport.performTouchInput { swipeDown(startY = centerY - height * .25f,
                 endY = centerY + height * .35f, durationMillis = 500) }
             rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
-            // Submit the final replacement while the near return command is active,
-            // without waiting for the animated navigation to finish.
+            // Verify actual movement before the return reaches the end. A
+            // direct jump or a command that has not started cannot satisfy this.
+            fun position(): Float = viewport.fetchSemanticsNode().config[
+                androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+            val start = position()
             rule.mainClock.autoAdvance = false
             rule.onNodeWithTag("timeline-return-latest").performClick()
-            rule.mainClock.advanceTimeByFrame()
+            var moving = false
+            repeat(10) {
+                if (!moving) {
+                    rule.mainClock.advanceTimeByFrame()
+                    moving = position() > start && !rule.onNodeWithText("动画流式正文").isDisplayed()
+                }
+            }
+            assertTrue("未实际进入返回动画中间帧", moving)
             rule.runOnUiThread { vm.timeline.value = history + tail.copy(text = "动画期间最终成果", status = "completed") }
             rule.mainClock.autoAdvance = true
             rule.waitUntil(15_000L) { rule.onNodeWithText("动画期间最终成果").isDisplayed() }
@@ -1242,9 +1252,10 @@ class UiNavigationInstrumentedTest {
             // Completing a progressive turn must keep the coordinate origin of the fragment being read.
             val partial = TimelineItem("anchor-partial", "agentMessage", "第一阶段长内容\n\n".repeat(120),
                 "completed", turnId = "anchor-turn", phase = "partial_answer")
-            val final = TimelineItem("anchor-final", "agentMessage",
-                (0 until 80).joinToString("\n\n") { "第二阶段阅读位置 $it" }, "inProgress",
-                turnId = "anchor-turn", phase = "final_answer")
+            fun liveFragment(text: String) = TimelineEventReducer.reduce("item/started", JSONObject().put("turnId", "anchor-turn")
+                .put("item", JSONObject().put("id", "anchor-final").put("type", "agentMessage")
+                    .put("text", text).put("phase", "final_answer")), emptyList()).single()
+            val final = liveFragment((0 until 80).joinToString("\n\n") { "第二阶段阅读位置 $it" })
             rule.runOnUiThread {
                 vm.activeTurn.value = "anchor-turn"
                 vm.running.value = true
@@ -1272,12 +1283,27 @@ class UiNavigationInstrumentedTest {
             // new marker alongside the retained anchor before measuring each revision.
             val fragmentIndex = fragmentLabel.substringAfterLast(" ").toInt()
             val original = final.text.split("\n\n")
-            for (revision in 1..3) {
+            repeat(12) { delta ->
+                rule.runOnUiThread {
+                    vm.timeline.value = TimelineEventReducer.reduce("item/agentMessage/delta", JSONObject()
+                        .put("turnId", "anchor-turn").put("itemId", "anchor-final").put("delta", "\n\n活动正文追加 $delta\n\n"), vm.timeline.value)
+                }
+                rule.waitForIdle()
+                fragment.assertIsDisplayed()
+                assertTrue("阅读活动正文时追加偏移", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
+            }
+            for (revision in 1..4) {
+                // An authoritative refreshed snapshot can insert, delete or
+                // reparse blocks above the reader, including rich content.
                 val changed = original.toMutableList().apply {
-                    addAll(0, List(revision * 9) { "新增前文 $revision-$it" })
-                    this[fragmentIndex + revision * 9 + 1] = "相邻段落已更新 $revision"
-                }.joinToString("\n\n")
-                rule.runOnUiThread { vm.timeline.value = listOf(partial, final.copy(text = changed)) }
+                    val added = if (revision < 4) revision * 9 else 0
+                    val removed = if (revision == 4) minOf(8, fragmentIndex) else 0
+                    repeat(removed) { removeAt(0) }
+                    addAll(0, List(added) { "新增前文 $revision-$it" })
+                    if (revision == 3) this[0] = "## 重排标题\n\n| 项目 | 状态 |\n| --- | --- |\n| 文档 | 更新 |"
+                    this[fragmentIndex + added - removed + 1] = "相邻段落已更新 $revision"
+                }.joinToString("\n\n") + (0 until 12).joinToString("") { "\n\n活动正文追加 $it" }
+                rule.runOnUiThread { vm.timeline.value = listOf(partial, liveFragment(changed)) }
                 rule.waitUntil(10_000L) {
                     rule.onNodeWithText("相邻段落已更新 $revision").isDisplayed() && fragment.isDisplayed() &&
                         kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f

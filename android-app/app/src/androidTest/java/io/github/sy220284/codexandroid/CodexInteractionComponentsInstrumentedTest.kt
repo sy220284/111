@@ -1088,6 +1088,7 @@ class CodexInteractionComponentsInstrumentedTest {
         val last = ReaderTextIndex.chunks(sample).lastIndex
         rule.onNodeWithTag("full-text-reader-list").performScrollToIndex(last)
         rule.onNodeWithTag("full-text-range-end-$last").performClick()
+        setQueryClipboard("跨页复制前的独立旧值")
         rule.onNodeWithTag("full-text-range-copy").assertIsEnabled().performClick()
         rule.waitUntil(10_000) {
             val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
@@ -1104,12 +1105,26 @@ class CodexInteractionComponentsInstrumentedTest {
         rule.onNodeWithTag("full-text-clipboard-query").performClick()
         rule.onNodeWithText("第 1 / 2 处").assertExists()
         val list = rule.onNodeWithTag("full-text-reader-list")
-        fun scrollValue(): Float = list.fetchSemanticsNode().config[
-            androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
-        val start = scrollValue()
+        val chunk = rule.onNodeWithTag("full-text-chunk-0", useUnmergedTree = true)
+        fun hitVisible(offset: Int): Boolean {
+            if (!chunk.isDisplayed()) return false
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            chunk.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.singleOrNull() ?: return false
+            val node = chunk.fetchSemanticsNode()
+            val bounds = list.fetchSemanticsNode().boundsInRoot
+            val line = layout.getLineForOffset(offset)
+            val origin = rule.runOnIdle { node.layoutInfo.coordinates.localToRoot(androidx.compose.ui.geometry.Offset.Zero).y }
+            return origin + layout.getLineTop(line) >= bounds.top - 2f &&
+                origin + layout.getLineBottom(line) <= bounds.bottom + 2f
+        }
+        rule.waitUntil(5000L) { hitVisible(sample.indexOf("needle")) }
         rule.onNodeWithContentDescription("下一个匹配").performClick()
         rule.onNodeWithText("第 2 / 2 处").assertExists()
-        rule.waitUntil(5000L) { scrollValue() > start }
+        rule.waitUntil(5000L) { hitVisible(sample.lastIndexOf("needle")) }
+        rule.onNodeWithContentDescription("上一个匹配").performClick()
+        rule.onNodeWithText("第 1 / 2 处").assertExists()
+        rule.waitUntil(5000L) { hitVisible(sample.indexOf("needle")) }
     }
 
     private fun captureComponentEvidence(name: String) {
@@ -1261,7 +1276,8 @@ class CodexInteractionComponentsInstrumentedTest {
                     rows.forEach { row ->
                         androidx.compose.runtime.key(row.key) {
                             TimelineActivityGroup(row.group, showMessageActions = row.showActions,
-                                actionItem = row.actionItem, forceActivity = row.forceActivity, note = row.note, liveProcess = row.liveProcess)
+                                actionItem = row.actionItem, forceActivity = row.forceActivity, note = row.note, liveProcess = row.liveProcess,
+                                partialCopy = row.partialCopy, liveVisibleIds = row.liveVisibleIds)
                         }
                     }
                 }
@@ -1270,13 +1286,18 @@ class CodexInteractionComponentsInstrumentedTest {
         rule.onNodeWithText("第一部分").assertExists()
         rule.onNodeWithTag("chat-commentary").assertExists()
         rule.onNodeWithTag("message-copy-partial-ui").assertDoesNotExist()
+        rule.onNodeWithTag("partial-reply-copy").assertIsDisplayed()
         rule.runOnIdle { events.value = events.value + final; running.value = false }
+        rule.onNodeWithTag("partial-reply-copy").assertDoesNotExist()
         rule.onNodeWithTag("message-copy-final-ui").assertExists()
         rule.onNodeWithTag("message-copy-partial-ui").assertDoesNotExist()
         rule.onNodeWithTag("chat-commentary").assertDoesNotExist()
         rule.onNodeWithTag("timeline-header-final-ui").performClick()
         rule.onNodeWithText("全文阅读").performClick()
         rule.onNodeWithTag("full-text-reader").assertExists()
+        setQueryClipboard("第一部分")
+        rule.onNodeWithTag("full-text-clipboard-query").performClick()
+        rule.onNodeWithText("第 1 / 1 处").assertExists()
         setQueryClipboard("第二部分")
         rule.onNodeWithTag("full-text-clipboard-query").performClick()
         rule.onNodeWithText("第 1 / 1 处").assertExists()
@@ -1291,6 +1312,7 @@ class CodexInteractionComponentsInstrumentedTest {
                 TimelineStepCard(TimelineItem("copy-ui", "agentMessage", source, "completed", turnId = "turn"))
             }
         }
+        setQueryClipboard("富文本复制前的独立旧值")
         rule.onNodeWithTag("message-copy-copy-ui").performClick()
         rule.waitUntil(5000) {
             rule.runOnIdle {
@@ -1313,12 +1335,13 @@ class CodexInteractionComponentsInstrumentedTest {
         rule.onNodeWithTag("message-table-select").performClick()
         rule.onNodeWithTag("message-table-cell-1-1").performClick()
         rule.onNodeWithTag("message-table-cell-1-1").performClick()
-        rule.onNodeWithTag("message-table-copy").performClick()
+        setQueryClipboard("表格复制前的独立旧值")
+        rule.onNodeWithTag("message-table-copy").assertIsEnabled().performClick()
         rule.waitUntil(5000) {
             rule.runOnIdle {
                 val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
                 val value = clip?.getItemAt(0)?.text?.toString().orEmpty()
-                value.contains("保留") && !value.contains("排除") && !value.contains(" A ")
+                value == "|  |\n| --- |\n| 保留 |"
             }
         }
     }

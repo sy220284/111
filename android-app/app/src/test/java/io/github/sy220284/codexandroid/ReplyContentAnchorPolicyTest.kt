@@ -23,6 +23,12 @@ class ReplyContentAnchorPolicyTest {
         assertEquals(ReplyContentAnchorPolicy.Match(1, 0, true),
             ReplyContentAnchorPolicy.resolve(token, blocks.size, blocks::get, raw))
     }
+    @Test fun repeatedParagraphUsesItsActualNeighborsAfterInsertion() {
+        val original = listOf(p("开头"), p("重复"), p("阅读后文"))
+        val token = ReplyContentAnchorPolicy.Token(original[1].block, 1, 0, true, original[0].block, original[2].block)
+        val changed = listOf(p("插入"), p("重复"), p("无关")) + original
+        assertEquals(4, ReplyContentAnchorPolicy.resolve(token, changed.size, changed::get, "重复")?.ordinal)
+    }
     @Test fun removedTextUsesNearestContentWithinTheSameReply() {
         assertEquals(2, locate("已删除", 8, listOf(p("甲"), p("乙"), p("丙")))?.ordinal)
         assertNull(locate("已删除", 8, emptyList()))
