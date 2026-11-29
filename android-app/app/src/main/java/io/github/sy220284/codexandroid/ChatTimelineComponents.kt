@@ -131,7 +131,7 @@ internal fun TimelineStepCard(
     var rawOpen by rememberSaveable(item.id) { mutableStateOf(false) }
     val detail = item.hasEvidence
     val raw = remember(item) { if (assistant) null else item.metadata() }
-    val shownText = if (replyPage != null && assistant && !commentary) "" else item.text.ifBlank {
+    val shownText = if (replyPage != null && assistant) "" else item.text.ifBlank {
         when {
             active -> "正在处理…"
             item.kind == "reasoning" -> "思考已结束"
@@ -142,7 +142,9 @@ internal fun TimelineStepCard(
         if (commentary) {
             Column(Modifier.fillMaxWidth().testTag("chat-commentary").padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                NativeMessageMarkdown(shownText, streaming = active)
+                if (replyPage != null) PreparedMarkdownPage(replyPage)
+                else NativeMessageMarkdown(shownText, streaming = active)
+                if (firstLongPage) ReplyOriginalReaderAction { sourceReaderSnapshot = item.text }
             }
         } else if (user || assistant) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
@@ -168,14 +170,11 @@ internal fun TimelineStepCard(
                         if (replyPage != null) PreparedMarkdownPage(replyPage)
                         else NativeMessageMarkdown(shownText, streaming = active)
                     }
-                    if (firstLongPage) CodexTextAction(onClick = { sourceReaderSnapshot = item.text },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("reply-cross-page-read")) {
-                        Text("阅读原文 / 跨页选取")
-                    }
+                    if (firstLongPage) ReplyOriginalReaderAction { sourceReaderSnapshot = item.text }
                 }
                 note?.let { Text(it, color = Ink.muted, style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(vertical = 4.dp)) }
-                if (partialCopy && item.text.isNotBlank()) CodexSecondaryButton(onClick = {
+                if (partialCopy && item.hasDisplayText) CodexSecondaryButton(onClick = {
                     copy(item.text, CopyContentFormat.Markdown)
                 }, modifier = Modifier.heightIn(min = 48.dp).testTag("partial-reply-copy")) { Text("复制此阶段") }
                 if (!active && showMessageActions && (user || item.phase != "commentary")) {
@@ -258,6 +257,14 @@ internal fun TimelineStepCard(
     if (rawOpen) FullTextReaderDialog("原始执行记录", TimelineEvidenceText.render(item)) { rawOpen = false }
 }
 
+@Composable
+private fun ReplyOriginalReaderAction(onRead: () -> Unit) {
+    CodexTextAction(onClick = onRead,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("reply-cross-page-read")) {
+        Text("阅读原文 / 跨页选取")
+    }
+}
+
 /** Only the selected visible message is copied/shared; actions never include tool evidence. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -267,7 +274,7 @@ private fun MessageActionRow(item: TimelineItem, user: Boolean,
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var menu by remember(item.id) { mutableStateOf(false) }
-    val hasText = item.text.isNotBlank()
+    val hasText = item.hasDisplayText
     val hasTurn = item.turnId.isNotBlank()
     val canMutate = hasTurn && onTurnAction != null
     Row(Modifier.testTag("message-actions-" + item.id), verticalAlignment = Alignment.CenterVertically) {
