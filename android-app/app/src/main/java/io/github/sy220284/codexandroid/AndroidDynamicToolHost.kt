@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -21,9 +22,6 @@ internal class AndroidDynamicToolHost(
     private val attempted = ConcurrentHashMap.newKeySet<String>()
     private val attemptGate = Any()
     @Volatile private var activeEpoch: Long? = null
-    private val executor = AndroidDynamicToolExecutor { method, params, epoch, timeout ->
-        vm.bridge.request(method, params, timeoutMillis = timeout, expectedSession = epoch)
-    }
 
     init {
         hostScope.launch {
@@ -34,8 +32,9 @@ internal class AndroidDynamicToolHost(
     }
 
     private fun dispatch(prompt: ServerPrompt) {
+        val owner = vm.captureTaskOwner() ?: return
         val epoch = prompt.connectionSession ?: return
-        if (vm.bridge.connectedSession.value != epoch) return
+        if (owner.epoch != epoch) return
         val key = "$epoch:${prompt.id}"
         synchronized(attemptGate) {
             if (activeEpoch != epoch) {
@@ -44,20 +43,25 @@ internal class AndroidDynamicToolHost(
             }
             if (!attempted.add(key)) return
         }
-        vmScopeLaunch(prompt)
+        vmScopeLaunch(prompt, owner)
     }
 
-    private fun vmScopeLaunch(prompt: ServerPrompt) {
+    private fun vmScopeLaunch(prompt: ServerPrompt, owner: TaskRequestOwner) {
         // The application scope owns this host so background work survives Activity recreation.
         hostScope.launch(Dispatchers.IO) {
             try {
                 val response = try {
+                    val executor = AndroidDynamicToolExecutor { method, params, epoch, timeout ->
+                        check(epoch == owner.epoch) { "动态工具请求连接已变化" }
+                        owner.request(vm, method, params, timeout)
+                    }
                     executor.execute(prompt)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
                     AndroidDynamicToolContract.failure(failure.message ?: "Android 宿主工具执行失败")
                 }
+                owner.requireCurrent(vm)
                 vm.bridge.answer(prompt, response)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -211,6 +215,8 @@ internal class AndroidDynamicToolExecutor(
         requestedTitle?.let { title ->
             try {
                 rpc(epoch, "thread/name/set", JSONObject().put("threadId", childId).put("name", title))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 titleWarning = "任务已创建，但标题设置失败：${truncate(failure.message ?: "未知错误", 180)}"
             }
@@ -219,6 +225,8 @@ internal class AndroidDynamicToolExecutor(
         settings.sandboxPolicy?.let { turn.put("sandboxPolicy", it) }
         val turnResponse = try {
             rpc(epoch, "turn/start", turn, 120_000L)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             throw IllegalStateException("会话 $childId 已创建，但任务启动未得到确认；请先检查该会话再重试：${truncate(failure.message ?: "未知错误", 180)}", failure)
         }
@@ -245,6 +253,8 @@ internal class AndroidDynamicToolExecutor(
         modelOverride?.let { turn.put("model", it) }
         val response = try {
             rpc(epoch, "turn/start", turn, 120_000L)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             throw IllegalStateException("目标会话 $targetId 的提交未得到确认；请先检查最新回合再重试：${truncate(failure.message ?: "未知错误", 180)}", failure)
         }
@@ -310,9 +320,11 @@ internal class AndroidDynamicToolExecutor(
         require(targets.map { it.threadId }.distinct().size == targets.size) { "等待目标不能重复" }
         require(targets.none { it.threadId == callingThread }) { "不能等待当前正在执行的会话" }
         val timeout = integer(args, "timeoutMs", 120_000, 0, 120_000)
-        val deadline = System.nanoTime() / 1_000_000L + timeout
         var polls = 0
-        while (true) {
+        var lastSnapshots = JSONArray()
+        fun timedOut() = JSONObject().put("schemaVersion", 1).put("timedOut", true)
+            .put("polls", lastSnapshots).put("pollCount", polls)
+        suspend fun poll(): JSONObject? {
             polls++
             val ids = JSONArray().apply { targets.forEach { put(it.threadId) } }
             val page = rpc(epoch, "thread/list", JSONObject()
@@ -342,7 +354,9 @@ internal class AndroidDynamicToolExecutor(
                     .put("turnStatus", latest?.opt("status") ?: JSONObject.NULL)
                     .toString()
                 val changed = target.afterCursor == null || target.afterCursor != cursor
-                val completed = status == "idle" && latest?.optString("status") != "inProgress"
+                val latestStatus = latest?.optString("status")
+                val completed = status == "idle" && !latest?.optString("id").isNullOrBlank() &&
+                    latestStatus in setOf("completed", "failed", "interrupted")
                 snapshots.put(JSONObject()
                     .put("threadId", target.threadId).put("status", status)
                     .put("cursor", cursor).put("changed", changed)
@@ -355,16 +369,22 @@ internal class AndroidDynamicToolExecutor(
                         .put("turnId", latest?.opt("id") ?: JSONObject.NULL)
                 }
             }
-            if (wake != null) {
-                return JSONObject().put("schemaVersion", 1).put("timedOut", false)
-                    .put("polls", snapshots).put("wake", wake).put("pollCount", polls)
+            lastSnapshots = snapshots
+            return wake?.let {
+                JSONObject().put("schemaVersion", 1).put("timedOut", false)
+                    .put("polls", snapshots).put("wake", it).put("pollCount", polls)
             }
-            if (timeout == 0 || System.nanoTime() / 1_000_000L >= deadline) {
-                return JSONObject().put("schemaVersion", 1).put("timedOut", true)
-                    .put("polls", snapshots).put("pollCount", polls)
-            }
-            delay(2_000L)
         }
+        // Zero means one observation. Positive time budgets include the RPCs.
+        if (timeout == 0) return poll() ?: timedOut()
+        return withTimeoutOrNull(timeout.toLong()) {
+            var result = poll()
+            while (result == null) {
+                delay(2_000L)
+                result = poll()
+            }
+            result
+        } ?: timedOut()
     }
 
     private suspend fun readThreadMeta(epoch: Long, threadId: String): JSONObject =
@@ -530,6 +550,10 @@ internal class AndroidDynamicToolExecutor(
         val unknown = value.keys().asSequence().filter { it !in allowed }.toList()
         require(unknown.isEmpty()) { "存在未支持的参数：${unknown.joinToString("、")}" }
         required.forEach { key -> require(value.has(key) && !value.isNull(key)) { "缺少必填参数：$key" } }
+        val stringKeys = setOf("threadId", "title", "prompt", "model", "cursor", "afterCursor")
+        for (key in allowed.intersect(stringKeys)) {
+            if (value.has(key)) require(value.opt(key) is String) { "$key 必须是字符串" }
+        }
     }
 
     private fun copyIfPresent(source: JSONObject, target: JSONObject, key: String) {

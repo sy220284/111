@@ -174,6 +174,49 @@ class AndroidDynamicToolExecutorTest {
         assertTrue(value.getJSONArray("polls").getJSONObject(0).getString("cursor").contains("turn-1"))
     }
 
+    @Test fun idleThreadWithoutAnyTurnDoesNotReportCompletion() = runBlocking {
+        val executor = AndroidDynamicToolExecutor { method, _, _, _ ->
+            when (method) {
+                "thread/list" -> JSONObject().put("data", JSONArray().put(JSONObject()
+                    .put("id", "child").put("status", JSONObject().put("type", "idle"))))
+                "thread/turns/list" -> JSONObject().put("data", JSONArray())
+                else -> error("Unexpected RPC $method")
+            }
+        }
+        val result = body(executor.execute(prompt("wait_threads",
+            JSONObject().put("targets", JSONArray().put(JSONObject().put("threadId", "child")))
+                .put("timeoutMs", 0))))
+        assertTrue(result.getBoolean("timedOut"))
+        assertFalse(result.has("wake"))
+    }
+
+    @Test fun waitDeadlineIncludesSlowRpcAndCancelsIt() = runBlocking {
+        var cancelled = false
+        val executor = AndroidDynamicToolExecutor { _, _, _, _ ->
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                cancelled = true
+            }
+        }
+        val result = body(executor.execute(prompt("wait_threads",
+            JSONObject().put("targets", JSONArray().put(JSONObject().put("threadId", "child")))
+                .put("timeoutMs", 100))))
+        assertTrue(result.getBoolean("timedOut"))
+        assertTrue(cancelled)
+        assertFalse(result.has("wake"))
+    }
+
+    @Test fun rejectsNonStringIdentifiersBeforeRpc() = runBlocking {
+        val executor = AndroidDynamicToolExecutor { _, _, _, _ -> error("RPC must not be reached") }
+        try {
+            executor.execute(prompt("read_thread", JSONObject().put("threadId", 42)))
+            throw AssertionError("Numeric thread ID was accepted")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("必须是字符串"))
+        }
+    }
+
     @Test fun archivesAndForksOnlyThroughOfficialThreadMutations() = runBlocking {
         val calls = mutableListOf<String>()
         val executor = AndroidDynamicToolExecutor { method, _, _, _ ->
