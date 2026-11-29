@@ -89,6 +89,7 @@ internal class CatalogWarmupController(
 
     fun accountChanged() {
         accountRevisionState.value += 1
+        vm.timelinePresentation.invalidate()
         vm.threadOrganization.invalidate()
         vm.invalidateAccountReceipts()
         vm.sessions.invalidateIdentity()

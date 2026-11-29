@@ -49,6 +49,56 @@ class TimelineWindowStoreTest {
         } finally { file.delete() }
     }
 
+    @Test fun failedAppendDoesNotPublishPartialOffsetsAndRetryRecoversAllRecords() = runBlocking {
+        val file = File.createTempFile("codex-timeline-fault-", ".jsonl")
+        try {
+            var remaining = Int.MAX_VALUE
+            val store = TimelineWindowStore(file) { item ->
+                if (--remaining == 0) throw java.io.IOException("injected encode failure")
+                TimelineWindowStore.encodeItem(item)
+            }
+            val all = (0 until 1200).map { TimelineItem("id-$it", "user", "记录 $it") }
+            val original = store.replace("thread", all.take(900), 1)
+            val extended = original + all.drop(900)
+            val before = store.olderCount.value
+            remaining = 2
+            try {
+                store.compact("thread", extended, 1)
+                fail("expected failure")
+            } catch (_: java.io.IOException) { }
+            assertEquals(before, store.olderCount.value)
+            assertTrue(store.readEarlier("thread", 1) { page ->
+                assertEquals(all.subList(before - 120, before), page)
+                false
+            }.isEmpty())
+            remaining = Int.MAX_VALUE
+            var restored = store.compact("thread", extended, 1)
+            while (store.olderCount.value > 0) restored = store.readEarlier("thread", 1) + restored
+            assertEquals(all, restored)
+        } finally { file.delete() }
+    }
+
+    @Test fun failedReplacementPreservesPreviousGenerationAndBytes() = runBlocking {
+        val file = File.createTempFile("codex-timeline-replace-", ".jsonl")
+        try {
+            var failEncode = false
+            val store = TimelineWindowStore(file) { item ->
+                if (failEncode) throw java.io.IOException("injected failure")
+                TimelineWindowStore.encodeItem(item)
+            }
+            val all = (0 until 720).map { TimelineItem("old-$it", "user", "记录 $it") }
+            store.replace("old", all, 1)
+            failEncode = true
+            try {
+                store.replace("new", all, 2)
+                fail("expected failure")
+            } catch (_: java.io.IOException) { }
+            assertEquals(240, store.olderCount.value)
+            assertEquals(all.subList(120, 240), store.readEarlier("old", 1))
+            assertTrue(store.readEarlier("new", 2).isEmpty())
+        } finally { file.delete() }
+    }
+
     @Test fun oldGenerationCannotReplaceOrClearNewHistory() = runBlocking {
         val file = File.createTempFile("codex-timeline-owner-", ".jsonl")
         try {

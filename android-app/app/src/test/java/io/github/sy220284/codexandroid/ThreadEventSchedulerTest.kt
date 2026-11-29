@@ -26,6 +26,21 @@ class ThreadEventSchedulerTest {
         }
     }
 
+    @Test fun capacityReusesAnyFinishedLaneWithoutWaitingForOldest() = runTest {
+        coroutineScope {
+            val queue = ThreadEventScheduler<String>(this, 2, 2)
+            val release = CompletableDeferred<Unit>()
+            val otherDone = CompletableDeferred<Unit>()
+            queue.submit("slow") { release.await() }
+            queue.submit("fast") { otherDone.complete(Unit) }
+            queue.submit("third") {
+                assertTrue(otherDone.isCompleted)
+                release.complete(Unit)
+            }
+            queue.drain()
+        }
+    }
+
     @Test fun tenThousandEventsKeepThreadOrderAndBoundParallelism() = runTest {
         coroutineScope {
             val queue = ThreadEventScheduler<String>(this, 4, 64)

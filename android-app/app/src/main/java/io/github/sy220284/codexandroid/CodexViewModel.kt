@@ -59,6 +59,7 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
         get() = timelineCompaction.value
         set(value) { timelineCompaction.value = value }
     internal val liveTimelines = ConversationLiveTimeline()
+    internal val timelinePresentation = TimelinePresentationOwner()
     fun loadEarlierTimeline() = loadEarlierHistory()
     private val draftStorage = DraftStorageController(application.applicationContext, viewModelScope)
     internal suspend fun persistComposerDrafts() = draftStorage.persistCurrent()
@@ -108,11 +109,30 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
     val modelId = MutableStateFlow(composerDrafts.value[composerOwner(null)]?.options?.model.orEmpty())
     val selectedMode = MutableStateFlow(composerDrafts.value[composerOwner(null)]?.options?.mode ?: "default")
     internal val pendingComposerImages = MutableStateFlow<Set<String>>(emptySet())
-    val accountLoginUrl = MutableStateFlow("")
-    val deviceLoginCode = MutableStateFlow("")
-    val deviceLoginUrl = MutableStateFlow("")
-    val activeLoginId = MutableStateFlow("")
-    val loginBusy = MutableStateFlow(false)
+    internal val accountLogin by lazy {
+        AccountLoginController(
+            viewModelScope,
+            blocked = {
+                "accountLogout" in loading.value || "accountSessionSwitch" in loading.value ||
+                    configTransactionBusy.value || securitySaveBusy.value || connectionRestarter.busy.value ||
+                    AccountVoiceSettingsLease.blocks("account/login/start", loading.value) ||
+                    AppDataTransfer.state.value.busy || AppDataTransfer.state.value.pendingRestore
+            },
+            acquire = {
+                captureTaskOwner()?.let { owner ->
+                    AccountLoginRequest(
+                        current = { owner.current(this) },
+                        start = { params -> owner.request(this, "account/login/start", params) },
+                        cancel = { params -> owner.request(this, "account/login/cancel", params) }
+                    )
+                }
+            },
+            report = { message ->
+                errors.update { if (message == null) it - "account" else it + ("account" to message) }
+            },
+            refreshAccount = { refresh("account", "account/read") }
+        )
+    }
     val steerBusy = MutableStateFlow(false)
     internal val queuePausedThreads = MutableStateFlow<Set<String>>(emptySet())
     val terminalSession = MutableStateFlow(TerminalSessionState())
@@ -341,77 +361,11 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
         terminalTasks.sendTerminalInput(line, afterSent)
     fun stopTerminalCommand() = terminalTasks.stopTerminalCommand()
 
-    fun startLogin() = beginLogin("chatgpt")
+    fun startLogin() = accountLogin.start("chatgpt")
 
-    fun startDeviceLogin() = beginLogin("chatgptDeviceCode")
+    fun startDeviceLogin() = accountLogin.start("chatgptDeviceCode")
 
-    /** Reserve the login synchronously: concurrent taps cannot replace each other's codes. */
-    private fun beginLogin(type: String) {
-        if (loginBusy.value || activeLoginId.value.isNotBlank() ||
-            "accountLogout" in loading.value || "accountSessionSwitch" in loading.value ||
-            configTransactionBusy.value || securitySaveBusy.value || connectionRestarter.busy.value ||
-            AccountVoiceSettingsLease.blocks("account/login/start", loading.value)) {
-            errors.value = errors.value + ("account" to "已有账号、配置或核心切换操作，请完成当前操作后重试")
-            return
-        }
-        val owner = captureTaskOwner() ?: run {
-            errors.value = errors.value + ("account" to "运行核心尚未连接")
-            return
-        }
-        loginBusy.value = true
-        viewModelScope.launch {
-            try {
-                val result = owner.request(this@CodexViewModel, "account/login/start", JSONObject().put("type", type))
-                if (type == "chatgptDeviceCode") {
-                    val login = AccountLoginContract.device(result)
-                    activeLoginId.value = login.id
-                    accountLoginUrl.value = ""
-                    deviceLoginUrl.value = login.url
-                    deviceLoginCode.value = login.code
-                } else {
-                    val login = AccountLoginContract.browser(result)
-                    activeLoginId.value = login.id
-                    deviceLoginCode.value = ""
-                    deviceLoginUrl.value = ""
-                    accountLoginUrl.value = login.url
-                }
-                errors.value = errors.value - "account"
-            } catch (failure: Exception) {
-                if (failure is kotlinx.coroutines.CancellationException && failure !is kotlinx.coroutines.TimeoutCancellationException) throw failure
-                if (!owner.current(this@CodexViewModel)) return@launch
-                errors.value = errors.value + ("account" to
-                    (failure.message ?: "无法发起本次登录"))
-            } finally {
-                loginBusy.value = false
-            }
-        }
-    }
-
-    fun cancelLogin() {
-        val id = activeLoginId.value
-        if (id.isBlank() || loginBusy.value) return
-        val owner = captureTaskOwner() ?: return
-        loginBusy.value = true
-        viewModelScope.launch {
-            try {
-                owner.request(this@CodexViewModel, "account/login/cancel", JSONObject().put("loginId", id))
-                if (activeLoginId.value == id) {
-                    activeLoginId.value = ""
-                    accountLoginUrl.value = ""
-                    deviceLoginCode.value = ""
-                    deviceLoginUrl.value = ""
-                }
-                errors.value = errors.value - "account"
-            } catch (failure: Exception) {
-                if (failure is kotlinx.coroutines.CancellationException && failure !is kotlinx.coroutines.TimeoutCancellationException) throw failure
-                if (!owner.current(this@CodexViewModel)) return@launch
-                errors.value = errors.value + ("account" to
-                    (failure.message ?: "无法取消这次登录"))
-            } finally {
-                loginBusy.value = false
-            }
-        }
-    }
+    fun cancelLogin() = accountLogin.cancel()
 
     private suspend fun receive(notification: CoreNotification) {
         if (bridge.isCurrentEvent(notification.wire)) CodexNotificationDispatcher.dispatch(this, notification)
@@ -442,10 +396,8 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
             bridge.status.collect { current ->
                 if (current is EngineStatus.Unavailable) {
                     historyTurnOutcomes = null
-                    activeLoginId.value = ""
-                    accountLoginUrl.value = ""
-                    deviceLoginCode.value = ""
-                    deviceLoginUrl.value = ""
+                    timelinePresentation.invalidate()
+                    accountLogin.connectionLost()
                 }
                 if (current is EngineStatus.Unavailable) submission.connectionLost()
             }

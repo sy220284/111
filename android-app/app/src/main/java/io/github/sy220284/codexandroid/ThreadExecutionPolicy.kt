@@ -29,6 +29,15 @@ internal object ThreadExecutionPolicy {
         ))
     }
 
+    /** A suspended terminal preparation must still own the same submission.
+     * A duplicate old terminal cannot consume a newly reserved, unidentified turn. */
+    fun ownsCompletion(expected: ThreadExecution?, current: ThreadExecution?, turnId: String,
+        alreadyTerminal: Boolean): Boolean {
+        if (expected?.submission !== current?.submission) return false
+        if (current?.turnId?.isNotBlank() == true) return current.turnId == turnId
+        return !alreadyTerminal
+    }
+
     /** Retain a bounded, per-thread failure receipt for tasks finishing offscreen. */
     fun failureUpdated(
         previous: Map<String, String>, threadId: String, reason: String

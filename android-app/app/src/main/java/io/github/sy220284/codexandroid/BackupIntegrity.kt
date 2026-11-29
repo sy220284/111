@@ -14,9 +14,9 @@ internal object BackupIntegrity {
     const val STAGED_ENTRY = ".verified-inventory"
     const val MAX_ENTRIES = 15000
     private const val MAGIC = 0x31313134
-    private const val MAX_NAME = 4096
-    private const val MAX_BYTES = 256L * 1024 * 1024
-    private const val MAX_TOTAL = 1024L * 1024 * 1024
+    const val MAX_NAME = 4096
+    const val MAX_BYTES = 256L * 1024 * 1024
+    const val MAX_TOTAL = 1024L * 1024 * 1024
     data class Record(val size: Long, val sha256: String)
 
     class Accumulator {

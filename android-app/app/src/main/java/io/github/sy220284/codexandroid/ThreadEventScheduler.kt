@@ -4,6 +4,7 @@ import java.util.ArrayDeque
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
@@ -24,7 +25,11 @@ internal class ThreadEventScheduler<K : Any>(
     suspend fun submit(key: K, action: suspend () -> Unit) {
         prune()
         while (pending.size >= capacity) {
-            pending.first.join()
+            // A completed independent lane releases capacity immediately;
+            // waiting for the oldest job would block behind an unrelated slow lane.
+            select<Unit> {
+                pending.forEach { job -> job.onJoin { } }
+            }
             prune()
         }
         val predecessor = last[key]

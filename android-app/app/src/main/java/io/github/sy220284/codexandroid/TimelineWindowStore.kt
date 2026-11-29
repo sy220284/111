@@ -3,6 +3,8 @@ package io.github.sy220284.codexandroid
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -15,54 +17,81 @@ import org.json.JSONObject
  * Full authoritative history continues to live in the Codex core. The scratch
  * index is discarded on thread change; it is not a second data source.
  */
-internal class TimelineWindowStore(private val cache: File) {
+internal class TimelineWindowStore(
+    private val cache: File,
+    private val encode: (TimelineItem) -> ByteArray = ::encodeItem
+) {
     companion object {
         const val WINDOW_SIZE = 480
         const val COMPACT_AT = 720
         const val PAGE_SIZE = 120
+
+        internal fun encodeItem(item: TimelineItem): ByteArray = JSONObject()
+            .put("id", item.id).put("kind", item.kind)
+            .put("text", item.text).put("status", item.status)
+            .put("evidence", item.evidence).put("turnId", item.turnId).put("phase", item.phase)
+            .toString().toByteArray(Charsets.UTF_8)
     }
 
     private val lock = Mutex()
     private val positions = ArrayList<Long>()
     private var threadId: String? = null
     private var visibleStart = 0
+    private var committedBytes = 0L
     private var epoch = 0L
     val olderCount = MutableStateFlow(0)
 
-    private fun resetFile() {
-        cache.parentFile?.mkdirs()
-        RandomAccessFile(cache, "rw").use { it.setLength(0) }
-        positions.clear()
-        visibleStart = 0
+    private data class Written(val offsets: List<Long>, val bytes: Long)
+
+    /** Offsets become readable only after every record and the file have been synced.
+     * A failed append may leave a tail, but readers never see uncommitted bytes. */
+    private fun write(file: File, start: Long, items: List<TimelineItem>): Written {
+        val offsets = ArrayList<Long>(items.size)
+        val end = RandomAccessFile(file, "rw").use { output ->
+            if (output.length() < start) throw IOException("已提交历史暂存内容缺失，请重新加载会话")
+            output.setLength(start)
+            output.seek(start)
+            for (item in items) {
+                offsets += output.filePointer
+                output.write(encode(item))
+                output.write(10)
+            }
+            output.fd.sync()
+            output.filePointer
+        }
+        return Written(offsets, end)
+    }
+
+    private fun replacePrefix(id: String?, items: List<TimelineItem>, owner: Long) {
+        val parent = requireNotNull(cache.absoluteFile.parentFile)
+        check(parent.isDirectory || parent.mkdirs()) { "无法建立历史暂存目录" }
+        val staging = File.createTempFile("timeline-window-", ".partial", parent)
+        try {
+            val written = write(staging, 0, items)
+            Files.move(staging.toPath(), cache.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING)
+            positions.clear()
+            positions.addAll(written.offsets)
+            committedBytes = written.bytes
+            visibleStart = positions.size
+            threadId = id
+            epoch = owner
+            olderCount.value = visibleStart
+        } finally { Files.deleteIfExists(staging.toPath()) }
     }
 
     private fun persist(items: List<TimelineItem>) {
         if (items.isEmpty()) return
-        RandomAccessFile(cache, "rw").use { file ->
-            file.seek(file.length())
-            for (item in items) {
-                positions += file.filePointer
-                val json = JSONObject()
-                    .put("id", item.id).put("kind", item.kind)
-                    .put("text", item.text).put("status", item.status)
-                    .put("evidence", item.evidence).put("turnId", item.turnId).put("phase", item.phase).toString()
-                file.write(json.toByteArray(Charsets.UTF_8))
-                file.write(10)
-            }
-            file.fd.sync()
-        }
+        val written = write(cache, committedBytes, items)
+        positions.addAll(written.offsets)
+        committedBytes = written.bytes
     }
 
     suspend fun replace(id: String, history: List<TimelineItem>, owner: Long = 0): List<TimelineItem> =
         withContext(Dispatchers.IO) {
             lock.withLock {
                 if (owner < epoch) return@withLock history
-                epoch = owner
-                resetFile()
-                threadId = id
-                persist(history.take((history.size - WINDOW_SIZE).coerceAtLeast(0)))
-                visibleStart = positions.size
-                olderCount.value = visibleStart
+                replacePrefix(id, history.take((history.size - WINDOW_SIZE).coerceAtLeast(0)), owner)
                 history.takeLast(WINDOW_SIZE)
             }
         }
@@ -72,17 +101,16 @@ internal class TimelineWindowStore(private val cache: File) {
         return withContext(Dispatchers.IO) {
             lock.withLock {
                 if (owner < epoch) return@withLock visible
-                if (owner > epoch || threadId != id) {
-                    epoch = owner
-                    resetFile()
-                    threadId = id
-                }
                 val removing = visible.size - WINDOW_SIZE
-                // Earlier-page entries are already on disk; avoid storing duplicates.
-                val alreadyPersisted = removing.coerceAtMost(positions.size - visibleStart)
-                persist(visible.subList(alreadyPersisted, removing))
-                visibleStart += removing
-                olderCount.value = visibleStart
+                if (owner > epoch || threadId != id) {
+                    replacePrefix(id, visible.take(removing), owner)
+                } else {
+                    // Earlier-page entries are already on disk; avoid storing duplicates.
+                    val alreadyPersisted = removing.coerceAtMost(positions.size - visibleStart)
+                    persist(visible.subList(alreadyPersisted, removing))
+                    visibleStart += removing
+                    olderCount.value = visibleStart
+                }
                 visible.drop(removing)
             }
         }
@@ -98,7 +126,7 @@ internal class TimelineWindowStore(private val cache: File) {
                 for (index in start until visibleStart) {
                     file.seek(positions[index])
                     val end = if (index + 1 < positions.size) positions[index + 1]
-                        else file.length()
+                        else committedBytes
                     val length = end - positions[index]
                     if (length !in 1..Int.MAX_VALUE.toLong())
                         throw IOException("历史分页记录长度无效")
@@ -123,10 +151,7 @@ internal class TimelineWindowStore(private val cache: File) {
     suspend fun clear(owner: Long = 0) = withContext(Dispatchers.IO) {
         lock.withLock {
             if (owner < epoch) return@withLock
-            epoch = owner
-            resetFile()
-            threadId = null
-            olderCount.value = 0
+            replacePrefix(null, emptyList(), owner)
         }
     }
 }

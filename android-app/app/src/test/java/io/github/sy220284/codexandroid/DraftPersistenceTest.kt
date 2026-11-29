@@ -17,6 +17,22 @@ class DraftPersistenceTest {
         assertEquals("未发送 200", decoded["thread-200"]?.text)
     }
 
+    @Test fun singleEditOnlyEncodesChangedRecordAndDeletion() {
+        val previous = (1..200).associate { "thread-$it" to ComposerDraft("未发送 $it") }
+        val current = previous - "thread-2" + ("thread-100" to ComposerDraft("新草稿"))
+        val changes = DraftPersistence.changes(previous, current)
+        assertEquals(setOf(DraftPersistence.ENTRY_PREFIX + "thread-100"), changes.writes.keys)
+        assertEquals(setOf(DraftPersistence.ENTRY_PREFIX + "thread-2"), changes.removes)
+        assertEquals("新草稿", DraftPersistence.decodeRecords(changes.writes).drafts.getValue("thread-100").text)
+    }
+
+    @Test fun malformedRecordDoesNotDiscardOtherDrafts() {
+        val valid = DraftPersistence.changes(emptyMap(), mapOf("good" to ComposerDraft("保留"))).writes
+        val result = DraftPersistence.decodeRecords(valid + (DraftPersistence.ENTRY_PREFIX + "bad" to "{broken"))
+        assertEquals(mapOf("good" to ComposerDraft("保留")), result.drafts)
+        assertTrue(result.recovery!!.raw.contains("{broken"))
+    }
+
     @Test fun legacyTextOnlyRecordsRemainReadable() {
         val raw = JSONObject().put("old", JSONObject().put("text", "旧会话文字"))
         assertEquals("旧会话文字", DraftPersistence.decode(raw.toString())["old"]?.text)

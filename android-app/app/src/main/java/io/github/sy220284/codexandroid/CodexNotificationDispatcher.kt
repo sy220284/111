@@ -46,19 +46,7 @@ internal object CodexNotificationDispatcher {
             return
         }
         if (method == "account/login/completed") {
-            val result = AccountLoginContract.completion(params, activeLoginId.value)
-            if (result != null) {
-                activeLoginId.value = ""
-                accountLoginUrl.value = ""
-                deviceLoginCode.value = ""
-                deviceLoginUrl.value = ""
-                if (result.success) errors.value = errors.value - "account"
-                else errors.value = errors.value + ("account" to
-                    result.error.ifBlank { "登录未成功，请重新开始授权" })
-                // The locked upstream sends account/updated immediately after
-                // login/completed. That notification owns identity invalidation.
-                if (!result.success) refresh("account", "account/read")
-            }
+            accountLogin.completed(params)
         } else if (method == "account/updated") {
             if (params.optString("reason") == "workspaceRoutingReady") {
                 catalogWarmup.refreshRouting()
@@ -149,22 +137,29 @@ internal object CodexNotificationDispatcher {
             val turnStatus = turn.optString("status")
             if (completedId.isBlank() || turnStatus !in setOf("completed", "interrupted", "failed")) return
             val execution = threadExecutions.value[threadId]
-            val validCompletion = execution?.turnId.isNullOrBlank() ||
-                completedId.isNullOrBlank() || execution?.turnId == completedId
-            if (!validCompletion) {
-                // An older terminal event may enrich history but must never finish a newer active turn.
-                TimelineEventEngine.applyEvent(vm, notification)
-                return
-            }
-            threadExecutions.value = ThreadExecutionPolicy.finish(
-                threadExecutions.value, threadId)
-            if (turnStatus == "interrupted") queuePausedThreads.value = queuePausedThreads.value + threadId
+            var committed = false
             val completed = turnStatus == "completed"
+            val reason = turn.optJSONObject("error")?.optString("message").orEmpty()
+                .ifBlank { "任务已中断或失败" }
+            val terminal = TurnCompletionCommit(completedId,
+                accepts = { before ->
+                    ThreadExecutionPolicy.ownsCompletion(execution, threadExecutions.value[threadId],
+                        completedId, TimelineEventReducer.terminalOutcome(before, completedId) != null)
+                },
+                committed = {
+                    // The selected or offscreen terminal content is now committed.
+                    // No suspension before releasing the corresponding execution lease.
+                    threadExecutions.value = ThreadExecutionPolicy.finish(threadExecutions.value, threadId)
+                    if (turnStatus == "interrupted") queuePausedThreads.value = queuePausedThreads.value + threadId
+                    threadFailures.value = if (completed) threadFailures.value - threadId
+                        else ThreadExecutionPolicy.failureUpdated(threadFailures.value, threadId, reason)
+                    threadActivities.value = ThreadActivityPolicy.updated(threadActivities.value, threadId,
+                        if (completed) ThreadActivity.Idle else ThreadActivity.Failed)
+                    committed = true
+                })
+            TimelineEventEngine.applyEvent(vm, notification, terminal)
+            if (!bridge.isCurrentEvent(message) || !committed) return
             if (!completed) {
-                val reason = params.optJSONObject("turn")?.optJSONObject("error")
-                    ?.optString("message").orEmpty().ifBlank { "任务已中断或失败" }
-                threadFailures.value = ThreadExecutionPolicy.failureUpdated(
-                    threadFailures.value, threadId, reason)
                 if (ComposerProviderScope.isModelRejection(reason, turn.optJSONObject("error")?.optString("codexErrorInfo"))) {
                     catalogWarmup.modelRejected(threadId)
                 } else if (threadId == activeThread.value &&
@@ -172,13 +167,7 @@ internal object CodexNotificationDispatcher {
                         reason.contains("模型已明确拒绝图片输入") || reason.contains("模型已明确拒绝音频输入"))) {
                     refreshComposerCatalog()
                 }
-            } else threadFailures.value = threadFailures.value - threadId
-            threadActivities.value = ThreadActivityPolicy.updated(
-                threadActivities.value, threadId,
-                if (completed) ThreadActivity.Idle else ThreadActivity.Failed)
-            // Publish the prepared terminal text and running state atomically.
-            TimelineEventEngine.applyEvent(vm, notification, completedId)
-            if (!bridge.isCurrentEvent(message)) return
+            }
             sessions.refreshChanged(threadId)
             accountMetrics.refresh()
             val finishedImages = execution?.images.orEmpty()
@@ -230,7 +219,9 @@ internal object CodexNotificationDispatcher {
             threadId.isNotBlank() && (threadId != activeThread.value || threadId == hydratingThread) -> return
             method == "turn/diff/updated" -> latestDiff.value = params.optString("diff")
         }
-        if (!threadSwitching.value && !running.value && !loadingEarlier.value && !timelineCompacting && method in TimelineEventReducer.methods && timeline.value.size > TimelineWindowStore.COMPACT_AT) {
+        if (threadId == activeThread.value && bridge.isCurrentEvent(message) &&
+            !threadSwitching.value && !running.value && !loadingEarlier.value && !timelineCompacting &&
+            method in TimelineEventReducer.methods && timeline.value.size > TimelineWindowStore.COMPACT_AT) {
             val epoch = timelineEpoch
             val owner = activeThread.value
             val snapshot = timeline.value
@@ -243,6 +234,7 @@ internal object CodexNotificationDispatcher {
                     timeline.value = retained
                 }
             } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
                 errors.value = errors.value + ("timeline" to
                     (failure.message ?: "会话历史无法暂存，当前记录仍保留在内存"))
             } finally { timelineCompacting = false }

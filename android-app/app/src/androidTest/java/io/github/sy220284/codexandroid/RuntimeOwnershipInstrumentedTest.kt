@@ -189,13 +189,25 @@ class RuntimeOwnershipInstrumentedTest {
         val store = AnswerWorkspaceStore(fromProjects, java.io.File(from.filesDir, AnswerCheckpointFormat.ROOT))
         try {
             store.checkpoint(id, project.parentFile!!.absolutePath)
+            val oversized = java.io.File(fromProjects, "oversized.bin")
+            try {
+                java.io.RandomAccessFile(oversized, "rw").use {
+                    it.setLength(BackupIntegrity.MAX_BYTES + 1)
+                }
+                val invalidOutput = java.io.ByteArrayOutputStream()
+                val failure = runCatching { LocalDataArchive.export(from, invalidOutput, fromProjects) }.exceptionOrNull()
+                assertTrue(failure is java.io.IOException)
+                assertTrue(invalidOutput.size() == 0)
+            } finally {
+                assertTrue(!oversized.exists() || oversized.delete())
+            }
             val output = java.io.ByteArrayOutputStream()
             val exported = LocalDataArchive.export(from, output, fromProjects)
             assertTrue(exported > 7)
             val backup = output.toByteArray()
             java.util.zip.ZipInputStream(backup.inputStream()).use { archive ->
                 org.junit.Assert.assertEquals("manifest.txt", archive.nextEntry.name)
-                org.junit.Assert.assertEquals("111-local-backup-version:4", archive.readBytes().toString(Charsets.UTF_8))
+                org.junit.Assert.assertEquals("111-local-backup-version:5", archive.readBytes().toString(Charsets.UTF_8))
             }
             // Repack with valid ZIP CRCs so the checks exercise the backup
             // inventory, not the ZIP reader's own corruption detection.
@@ -231,7 +243,15 @@ class RuntimeOwnershipInstrumentedTest {
                 if (path == BackupIntegrity.ENTRY) null else data
             }, "缺少完整性清单")
 
-            // A pre-integrity V3 archive remains importable after the V4 upgrade.
+            // Existing V4 archives keep the same strict checksum verification.
+            val v4 = repack { path, data ->
+                if (path == "manifest.txt") "111-local-backup-version:4".toByteArray(Charsets.UTF_8) else data
+            }
+            org.junit.Assert.assertEquals(exported, LocalDataArchive.stageImport(to, v4.inputStream()))
+            LocalDataArchive.cancelStaged(to)
+            assertTrue(!LocalDataArchive.hasPending(to))
+
+            // Existing pre-integrity V3 archives also remain importable.
             val previous = repack { path, data ->
                 when (path) {
                     "manifest.txt" -> "111-local-backup-version:3".toByteArray(Charsets.UTF_8)

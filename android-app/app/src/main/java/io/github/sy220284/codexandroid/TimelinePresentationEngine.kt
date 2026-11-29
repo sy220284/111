@@ -5,11 +5,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.withContext
 
 /** Joined presentation lists retain their historical list instance. A stream
  * update does not copy it, and equality skips it when ownership is unchanged. */
@@ -143,7 +141,6 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
     val account = vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle().value
     return key(vm, thread, session, account) {
         produceCodexUiState<TimelinePresentation?>(null, vm, thread, session, account, lifecycle) {
-            val engine = TimelinePresentationEngine()
             // Conflate immutable inputs; one frame gate after preparation avoids double cadence.
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(vm.conversationState, snapshotFlow { earlier }) { frame, older -> frame to older }
@@ -151,7 +148,8 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
                         if (snapshot.threadId != thread) value = null
                         else {
                             val epoch = vm.timelineEpoch
-                            val prepared = withContext(Dispatchers.Default) { engine.project(snapshot, older) }
+                            val identity = TimelinePresentationIdentity(account, session, thread, epoch)
+                            val prepared = vm.timelinePresentation.prepare(identity, snapshot, older)
                             fun owns() = vm.conversationState.value.threadId == thread &&
                                 vm.timelineEpoch == epoch && vm.bridge.connectedSession.value == session &&
                                 vm.catalogWarmup.accountRevision.value == account
