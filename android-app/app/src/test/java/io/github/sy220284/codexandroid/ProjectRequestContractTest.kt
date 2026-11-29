@@ -21,7 +21,11 @@ class ProjectRequestContractTest {
         assertEquals(project.canonicalPath, started.getString("cwd"))
         assertEquals("project-123", started.getString("projectId"))
         assertEquals("gpt", started.getString("model"))
+        val dynamicTools = started.getJSONArray("dynamicTools").getJSONObject(0)
+        assertEquals("codex_android", dynamicTools.getString("name"))
+        assertEquals(9, dynamicTools.getJSONArray("tools").length())
         assertFalse(ProjectRequestContract.threadStart(root, null, "").has("projectId"))
+        assertFalse(ProjectRequestContract.threadStart(root, null, "", includeDynamicTools = false).has("dynamicTools"))
     }
 
     @Test fun projectImportPreservesCurrentThreadId() {
