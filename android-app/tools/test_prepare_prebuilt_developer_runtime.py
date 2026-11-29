@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import hashlib
+import json
 import pathlib
 import tempfile
 import unittest
@@ -28,6 +29,17 @@ class PrebuiltDeveloperRuntimeTests(unittest.TestCase):
             pack_runtime_data(data, assets)
             first = (assets / "development-runtime.zip").read_bytes()
             manifest = (assets / "development-runtime.files.tsv").read_text()
+            components = (assets / "development-runtime.components.json").read_bytes()
+            index = json.loads(components)
+            self.assertEqual(hashlib.sha256(first).hexdigest(), index["archive_sha256"])
+            self.assertEqual(len(first), index["archive_bytes"])
+            self.assertEqual({"git", "node", "python"}, set(index["groups"]))
+            self.assertEqual(8, index["groups"]["python"]["logical_bytes"])
+            self.assertEqual(4, index["groups"]["python"]["independent_unique_bytes"])
+            self.assertEqual(0, index["groups"]["python"]["current_archive_payload_bytes"])
+            self.assertGreater(index["groups"]["python"]["independent_compressed_payload_bytes"], 0)
+            self.assertEqual(len(first), index["archive_overhead_bytes"] +
+                             sum(group["current_archive_payload_bytes"] for group in index["groups"].values()))
             self.assertEqual(4, len(manifest.splitlines()))
             with zipfile.ZipFile(assets / "development-runtime.zip") as archive:
                 self.assertEqual(["git/lib/libsame.so", "node/lib/libsame.so"], archive.namelist())
@@ -37,6 +49,7 @@ class PrebuiltDeveloperRuntimeTests(unittest.TestCase):
             pack_runtime_data(data, assets)
             self.assertEqual(first, (assets / "development-runtime.zip").read_bytes())
             self.assertEqual(manifest, (assets / "development-runtime.files.tsv").read_text())
+            self.assertEqual(components, (assets / "development-runtime.components.json").read_bytes())
 
     def test_777_version_lock(self):
         self.assertEqual(VERSIONS["python"], "3.14.10")

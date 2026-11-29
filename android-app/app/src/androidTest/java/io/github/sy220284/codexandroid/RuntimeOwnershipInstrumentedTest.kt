@@ -296,6 +296,33 @@ class RuntimeOwnershipInstrumentedTest {
         }
     }
 
+    @Test fun backupExportDescriptorRejectsSameSizeReplacementAndLinks() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = java.io.File(app.filesDir, "backup-source-" + java.util.UUID.randomUUID())
+        check(directory.mkdir())
+        try {
+            val file = java.io.File(directory, "approved.txt").apply { writeText("safe") }
+            val approved = BackupExportSource.capture(file)
+            org.junit.Assert.assertEquals("safe", approved.read(file) { it.bufferedReader().readText() })
+            val old = java.io.File(directory, "original.txt")
+            check(file.renameTo(old))
+            file.writeText("evil")
+            var consumed = false
+            assertTrue(runCatching { approved.read(file) { consumed = true; it.readBytes() } }.isFailure)
+            assertTrue("替换文件不能进入导出流", !consumed)
+            check(file.delete())
+            android.system.Os.symlink(old.absolutePath, file.absolutePath)
+            assertTrue(runCatching { BackupExportSource.capture(file) }.isFailure)
+            assertTrue(runCatching { approved.read(file) { consumed = true; it.readBytes() } }.isFailure)
+            assertTrue("符号链接不能进入导出流", !consumed)
+            check(file.delete())
+            val current = BackupExportSource.capture(old)
+            assertTrue(runCatching {
+                current.read(old) { input -> input.readBytes(); old.appendText("change") }
+            }.isFailure)
+        } finally { check(directory.deleteRecursively()) }
+    }
+
     @Test fun isolatedProcessHasSeparateUidAndDeniesUnbrokeredAccess() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val sentinel = java.io.File.createTempFile("isolation-probe-", ".txt", app.filesDir)

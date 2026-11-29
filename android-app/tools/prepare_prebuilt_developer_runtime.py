@@ -74,6 +74,34 @@ def pack_runtime_data(data, assets):
     (assets / "development-runtime.sha256").write_text(digest(out) + "\n")
     logical = sum(size for _, _, size in files)
     unique = sum(size for _, size in canonical.values())
+    # Exact per-component sizes from the same signed data, distinguishing
+    # shared canonical bytes from the cost of independent component archives.
+    with zipfile.ZipFile(out) as archive:
+        compressed = {item.filename: item.compress_size for item in archive.infolist()}
+    groups = {}
+    for group in sorted({name.split("/", 1)[0] for name, _, _ in files}):
+        selected = [(name, sha, size) for name, sha, size in files if name.split("/", 1)[0] == group]
+        unique_group = {sha: size for _, sha, size in selected}
+        owned = [name for name, sha, _ in selected if canonical[sha][0] == name]
+        groups[group] = {
+            "logical_files": len(selected),
+            "logical_bytes": sum(size for _, _, size in selected),
+            "independent_unique_bytes": sum(unique_group.values()),
+            "independent_compressed_payload_bytes": sum(compressed[canonical[sha][0]] for sha in unique_group),
+            "current_archive_payload_bytes": sum(compressed[name] for name in owned),
+            "manifest_sha256": hashlib.sha256("".join(
+                f"{name}\t{sha}\t{size}\n" for name, sha, size in selected).encode("utf-8")).hexdigest(),
+        }
+    component_index = {
+        "version": 1,
+        "archive_sha256": digest(out),
+        "archive_bytes": out.stat().st_size,
+        "archive_overhead_bytes": out.stat().st_size - sum(compressed.values()),
+        "groups": groups,
+    }
+    (assets / "development-runtime.components.json").write_text(
+        json.dumps(component_index, sort_keys=True, indent=2) + "\n")
+    print(json.dumps(component_index, sort_keys=True))
     print(json.dumps({"runtime_archive_bytes": out.stat().st_size,
                       "runtime_logical_bytes": logical, "runtime_unique_bytes": unique,
                       "runtime_duplicate_bytes_removed": logical - unique,
@@ -321,6 +349,18 @@ def prepare(abi, native, assets, prepared, clang, git_source_output):
         binaries[launcher.name]=digest(launcher)
         (assets/"development-runtime.commands.tsv").write_text("".join(alias+"\t"+row[0]+"\n" for alias,row in sorted(commands.items())))
         pack_runtime_data(data, assets)
+        component_file = assets / "development-runtime.components.json"
+        component_index = json.loads(component_file.read_text())
+        for group, component in component_index["groups"].items():
+            targets = sorted({target for target, owner, _ in commands.values() if owner == group})
+            component["native_binaries"] = [
+                {"name": target, "bytes": (native / target).stat().st_size, "sha256": binaries[target]}
+                for target in targets]
+            component["native_bytes"] = sum(item["bytes"] for item in component["native_binaries"])
+        component_index["shared_launcher"] = {"name": launcher.name, "bytes": launcher.stat().st_size,
+                                               "sha256": binaries[launcher.name]}
+        component_file.write_text(json.dumps(component_index, sort_keys=True, indent=2) + "\n")
+        print(json.dumps(component_index, sort_keys=True))
         versions=versions_for(abi)
         (assets/"development-runtime.version").write_text(json.dumps(versions,sort_keys=True)+"\n")
         provenance={"abi":abi,"source777":LOCK["source"],"versions":versions,"packages":records,"binaries":binaries,
