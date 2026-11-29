@@ -202,4 +202,53 @@ class ComposerProviderScopeTest {
             assertEquals(3, TurnRequestContract.input("", listOf(silent)).length())
         } finally { dir.deleteRecursively() }
     }
+
+    @Test fun flatModelCatalogKeepsExactProviderIdentityAndOnlyRealVisibleModels() {
+        fun model(id: String, name: String = id) = JSONObject().put("id", id).put("displayName", name)
+        val rows = ComposerModelPolicy.catalogRows(linkedMapOf(
+            "openai" to listOf(model("same", "Same"), model("same", "Same"),
+                model("hidden").put("hidden", true), model(""), model("unique", "Unique")),
+            "custom" to listOf(model("same", "Same"), JSONObject().put("model", "alias")),
+            "empty" to emptyList()))
+        assertNull(ComposerModelPolicy.model(listOf(model("same")), ""))
+        assertEquals(listOf("same", "unique", "same", "alias"), rows.map { it.id })
+        assertEquals(listOf("openai", "openai", "custom", "custom"), rows.map { it.provider })
+        assertEquals(rows.size, rows.map { it.key }.distinct().size)
+        assertEquals(listOf("Same · openai", "Unique", "Same · custom", "alias"), rows.map { it.name })
+        assertNotEquals(ComposerCatalogModel("a", "bc", "").key,
+            ComposerCatalogModel("ab", "c", "").key)
+    }
+
+    @Test fun flatCatalogDisambiguatesLargeRepeatedNamesWithoutChangingOrder() {
+        val models = (0 until 2000).map { index ->
+            JSONObject().put("id", "model-$index").put("displayName", "Shared")
+        }
+        val rows = ComposerModelPolicy.catalogRows(linkedMapOf("first" to models,
+            "second" to listOf(JSONObject().put("id", "model-0").put("displayName", "Shared"))))
+        assertEquals(2001, rows.size)
+        assertEquals(models.map { it.optString("id") }, rows.take(2000).map { it.id })
+        assertEquals("Shared · first · model-0", rows.first().name)
+        assertEquals("Shared · first · model-1999", rows[1999].name)
+        assertEquals("Shared · second", rows.last().name)
+        assertEquals(rows.size, rows.map { it.key }.distinct().size)
+    }
+
+    @Test fun sliderUsesOnlyDeclaredOrderedEffortsAndRemembersThemPerProviderModel() {
+        val declared = org.json.JSONArray()
+        listOf("xhigh", "medium", "low", "medium", "provider-defined").forEach {
+            declared.put(JSONObject().put("reasoningEffort", it))
+        }
+        val models = listOf(JSONObject().put("id", "a").put("supportedReasoningEfforts", declared),
+            JSONObject().put("id", "b"))
+        assertEquals(listOf("", "low", "medium", "xhigh", "provider-defined"),
+            ComposerModelPolicy.sliderEfforts(models, "a"))
+        assertEquals(listOf(""), ComposerModelPolicy.sliderEfforts(models, "b"))
+        val a = ComposerModelPolicy.withEffort(ComposerModelPolicy.choose(ComposerTaskOptions(),
+            "one", "a", models), "xhigh")
+        val other = ComposerModelPolicy.choose(a, "two", "a", models)
+        assertEquals("", other.effort)
+        assertEquals("xhigh", ComposerModelPolicy.choose(other, "one", "a", models).effort)
+        assertEquals("极高", ComposerModelPolicy.sliderLabel("xhigh"))
+    }
+
 }

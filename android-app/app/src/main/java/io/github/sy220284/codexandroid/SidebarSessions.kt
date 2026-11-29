@@ -17,6 +17,11 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -45,12 +50,29 @@ internal class SidebarUiState(initialIndex: Int = 0, initialOffset: Int = 0) {
     }
 }
 
+/** The fixed sidebar chrome does not own directory subscriptions. Keep the
+ * normal prepared data warm; deactivate the interactive list's composition
+ * while closed, retaining only reusable native layout nodes. */
+@Composable
+internal fun SidebarDirectorySurface(vm: CodexViewModel, onOpenThread: (String) -> Unit,
+    state: SidebarUiState, continuationLabel: String?, active: Boolean, publishDirectory: Boolean) {
+    val normal = collectNormalSessionDirectory(vm, publishDirectory)
+    key(normal.scope.account, normal.scope.session) {
+        ReusableContentHost(active = active) {
+            SidebarSessions(vm, onOpenThread, modifier = Modifier.fillMaxSize(), uiState = state,
+                continuationLabel = continuationLabel, active = active,
+                publishDirectory = publishDirectory, normalDirectory = normal)
+        }
+    }
+}
+
 /** The single session surface: flat list, on-demand search and archive management. */
 @Composable
 internal fun SidebarSessions(
     vm: CodexViewModel, onOpenThread: (String) -> Unit,
     modifier: Modifier = Modifier, uiState: SidebarUiState? = null,
-    continuationLabel: String? = null, active: Boolean = true, publishDirectory: Boolean = true
+    continuationLabel: String? = null, active: Boolean = true, publishDirectory: Boolean = true,
+    normalDirectory: NormalSessionDirectory
 ) {
     val state = uiState ?: rememberSaveable(saver = SidebarUiState.Saver) { SidebarUiState() }
     val searchHistory by vm.sessions.recentSearches.state.collectAsStateWithLifecycle()
@@ -130,7 +152,10 @@ internal fun SidebarSessions(
     val directoryInput = SessionDirectoryInput(SessionDirectoryScope(session, accountRevision, section?.id,
         fullText, archived, query, state.projectOnly, workspace, remote), response, sectionRows,
         answerVersions, searchResult, pins)
-    val directory by collectSessionDirectory(vm, directoryInput, publishDirectory)
+    // Only an exact normal-scope match consumes the prewarmed directory.
+    // Search, archive, section and project filters retain their own existing query.
+    val directory by if (directoryInput.scope == normalDirectory.scope) normalDirectory.presentation
+        else collectSessionDirectory(vm, directoryInput, publishDirectory)
     val rows = if (directoryInput.available) directory?.getOrNull()?.rows.orEmpty() else emptyList()
     val visiblePins = if (directoryInput.available) directory?.getOrNull()?.pinned.orEmpty() else emptySet()
     var selection by remember { mutableStateOf(false) }
@@ -139,8 +164,8 @@ internal fun SidebarSessions(
     var rename by remember { mutableStateOf<JSONObject?>(null) }
     var name by rememberSaveable { mutableStateOf("") }
     var confirm by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
-    // Closing keeps the normal directory and its visible rows warm, but ends
-    // transient search, selection and modal ownership just as disposal used to.
+    // Transient search, selection and modal ownership end on close.
+    // The shell retains the normal data projection and saved list position.
     LaunchedEffect(active, session, accountRevision) {
         if (!active) {
             section = null
@@ -285,7 +310,7 @@ internal fun SidebarSessions(
         val read = receipts[id]
         CodexActionDialog(title = SessionListPolicy.title(row), onDismiss = { menu = null },
             actions = buildList {
-                add(CodexSheetAction(if (answerVersions.root(id) in pins) "取消置顶" else "置顶会话", CodexGlyph.ArrowUpward,
+                add(CodexSheetAction(if (answerVersions.root(id) in pins) "取消置顶" else "置顶会话", CodexGlyph.Pin,
                     onClick = { vm.sessions.togglePin(answerVersions.root(id)) }, testTag = "session-pin"))
                 if (read != null) add(CodexSheetAction(
                     if (SessionListPolicy.unread(read)) "标记为已读" else "标记为未读",
@@ -350,28 +375,35 @@ internal fun SidebarSessionsContent(
     val searching = state.searching
     val archived = state.archived
     val runningIds = liveExecutions.keys
+    // A single pass over the already ordered directory; finite buckets preserve
+    // source order and avoid groupBy maps and sorting in the display path.
     val grouped = remember(ordered, searching, selecting, archived, pinned, activeId, runningIds) {
         if (searching || selecting) listOf("" to ordered)
         else if (archived) listOf("已归档" to ordered)
-        else ordered.groupBy { row ->
-            val id = SessionListPolicy.id(row)
-            when {
-                id in pinned -> "置顶"
-                id == activeId -> "当前会话"
-                id in runningIds -> "后台运行"
-                else -> "历史会话"
+        else {
+            val buckets = Array(4) { ArrayList<JSONObject>() }
+            for (row in ordered) {
+                val id = SessionListPolicy.id(row)
+                val bucket = when {
+                    id in pinned -> 0
+                    id == activeId -> 1
+                    id in runningIds -> 2
+                    else -> 3
+                }
+                buckets[bucket].add(row)
             }
-        }.let { groups -> listOf("置顶", "当前会话", "后台运行", "历史会话")
-            .mapNotNull { label -> groups[label]?.let { label to it } } }
+            listOf("置顶", "当前会话", "后台运行", "历史会话")
+                .mapIndexedNotNull { index, label -> buckets[index].takeIf { it.isNotEmpty() }?.let { label to it } }
+        }
     }
     LazyColumn(state = state.scroll, modifier = modifier.fillMaxWidth().testTag("sidebar-thread-list"),
         verticalArrangement = Arrangement.spacedBy(3.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
         grouped.forEach { (label, entries) ->
-            if (label.isNotBlank() && entries.isNotEmpty()) item(key = "session-group:$label") {
+            if (label.isNotBlank() && entries.isNotEmpty()) item(key = "session-group:$label", contentType = "session-group") {
                 Text(label, modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 4.dp),
                     color = Ink.muted, style = MaterialTheme.typography.labelMedium)
             }
-            items(entries, key = SessionListPolicy::id) { row ->
+            items(entries, key = SessionListPolicy::id, contentType = { "session-row" }) { row ->
             val id = SessionListPolicy.id(row)
             val count = approvalsByThread[id] ?: if (id == activeId) pendingApprovals else 0
             val activity = SessionListPolicy.activity(row, liveActivities[id],
@@ -403,20 +435,31 @@ internal fun SidebarSessionRow(
     val id = SessionListPolicy.id(item)
     val actual = SessionListPolicy.activity(item, activity, running, pendingApprovals)
     val reduced by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
-    val color by animateColorAsState(if (active || checked) Ink.elevated else Ink.canvas,
+    val color by animateColorAsState(
+        if (active && !selecting) Ink.copper.copy(alpha = .09f).compositeOver(Ink.canvas)
+        else if (checked) Ink.elevated else Ink.canvas,
         tween(CodexMotion.duration(CodexMotion.selection, reduced)), label = "session-selection")
+    val marker by animateColorAsState(
+        if (active && !selecting) Ink.copper else Ink.copper.copy(alpha = 0f),
+        tween(CodexMotion.duration(CodexMotion.selection, reduced)), label = "session-current-marker")
     Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .testTag("sidebar-thread-" + id).semantics { selected = active || checked }
-        .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongPress,
+        .combinedClickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button,
+            onClickLabel = "打开会话", onClick = onClick, onLongClick = onLongPress,
             onLongClickLabel = "管理会话"), shape = RoundedCornerShape(10.dp), color = color) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        Row(Modifier.drawBehind {
+            val markerHeight = (size.height - 16.dp.toPx()).coerceAtLeast(0f)
+            drawRoundRect(marker, topLeft = Offset(2.dp.toPx(), (size.height - markerHeight) / 2),
+                size = Size(3.dp.toPx(), markerHeight), cornerRadius = CornerRadius(1.5.dp.toPx()))
+        }.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (selecting) CodexCheckBox(checked = checked, enabled = enabled, onCheckedChange = { onClick() })
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(sessionMatchText(SessionListPolicy.title(item), query),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = if (active || unread) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = if (codexEffectiveFontScale() > 1.3f) 2 else 1, overflow = TextOverflow.Ellipsis)
+                    maxLines = if (active || unread || query.isNotBlank() || codexEffectiveFontScale() > 1.3f) 2 else 1,
+                    overflow = TextOverflow.Ellipsis)
                 val stateLabel = when (actual) {
                     ThreadActivity.WaitingApproval -> if (pendingApprovals > 0) "等待确认 ${pendingApprovals} 项" else "等待审批"
                     ThreadActivity.WaitingAnswer -> "等待回答"
@@ -440,7 +483,7 @@ internal fun SidebarSessionRow(
                         maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (pinned) CodexIcon(CodexGlyph.ArrowUpward, "已置顶", Modifier.size(15.dp), Ink.muted)
+            if (pinned) CodexIcon(CodexGlyph.Pin, "已置顶", Modifier.size(16.dp), Ink.muted)
             if (unread) CodexIcon(CodexGlyph.RadioButtonChecked, "未读", Modifier.size(12.dp), Ink.coral)
             if (onStop != null) CodexIconAction(onClick = onStop, enabled = stopEnabled,
                 modifier = Modifier.size(48.dp).testTag("sidebar-task-stop-" + id)) {

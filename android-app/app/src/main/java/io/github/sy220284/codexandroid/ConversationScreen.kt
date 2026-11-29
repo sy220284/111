@@ -108,37 +108,38 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     val defaultProvider by vm.data.collectProjection { ComposerProviderScope.provider(it["providers"]?.optString("defaultProviderId")) }
     val providerKey = ComposerProviderScope.catalogKey(if (thread != null) threadProvider
         else ComposerProviderScope.provider(snapshot.options.modelProvider), defaultProvider)
-    val scopedCatalog by vm.data.collectEntries(providerKey, "composerThread:$thread", "providers")
+    val scopedCatalog by vm.data.collectEntries(providerKey, "composerThread:$thread", "providers",
+        "composerPermissionWorkspace", "composerPermissionConfig")
     val providerId = if (thread != null) ComposerProviderScope.provider(threadProvider)
         else ComposerProviderScope.provider(snapshot.options.modelProvider)
             ?: ComposerProviderScope.provider(scopedCatalog["providers"]?.optString("defaultProviderId"))
-    val providerLabel = records(scopedCatalog["providers"]).firstOrNull { it.optString("id") == providerId }
-        ?.optString("name")?.takeIf { it.isNotBlank() }?.let { PresentationPolicy.providerName(it) }.orEmpty()
     val availableModels = remember(scopedCatalog[providerKey]) { records(scopedCatalog[providerKey]) }
     val configured = scopedCatalog["composerThread:$thread"]?.optJSONObject("thread")
     val inheritedModel = configured?.value("model")?.takeIf { it.isNotBlank() && it != "null" }
     val shownModel = selectedModel.ifBlank { inheritedModel.orEmpty() }
+    val workspaceConfig = scopedCatalog["composerPermissionConfig"]?.optJSONObject("config")
+        ?.takeIf { remote == null && scopedCatalog["composerPermissionWorkspace"]?.optString("cwd") == selectedWorkspace &&
+            (ComposerProviderScope.provider(it.optString("model_provider")) ?: defaultProvider) == providerId }
+    // A presentation-only label; the submission policy still owns actual model selection.
+    val displayModel = shownModel.ifBlank {
+        if (thread == null) ComposerProviderScope.provider(workspaceConfig?.optString("model"))
+            ?: availableModels.firstOrNull { !it.optBoolean("hidden") && it.optBoolean("isDefault") }
+                ?.let { it.optString("id").ifBlank { it.optString("model") } }.orEmpty()
+        else ""
+    }
     val mediaRequirements by loadCodexUiState<Result<Set<String>>?>(null, attachedImages) {
         codexLoadResult { LocalMediaAttachmentPolicy.modalities(attachedImages) }
     }
     val mediaRoute = MediaRoutePolicy.decide(availableModels, shownModel,
         mediaRequirements?.getOrNull().orEmpty())
-    val shownEffort = snapshot.options.effort.ifBlank {
-        if (selectedModel.isBlank()) configured?.value("reasoningEffort")?.takeIf { it.isNotBlank() && it != "null" }.orEmpty() else ""
-    }
-    val accountRevision by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
-    val coreSession by vm.bridge.connectedSession.collectAsStateWithLifecycle()
-    LaunchedEffect(thread, busy, status, switching, accountRevision, coreSession) {
-        if (thread != null && !busy && !switching && status == EngineStatus.Connected)
-            vm.refresh("composerThread:$thread", "thread/read", JSONObject().put("threadId", thread))
+    val readScope = ConversationReadScope.create(thread, previewAccountRevision, previewEpoch)
+    val readyRead = readScope?.takeIf { !busy && !switching && status == EngineStatus.Connected }
+    LaunchedEffect(readyRead) {
+        readyRead?.let(vm.conversationActions::refreshComposerThread)
     }
     val diffSummary by rememberDiffSummary(latestDiff)
-    LaunchedEffect(thread, accountRevision, coreSession) {
-        if (thread != null && coreSession != null) {
-            vm.refresh("goal:$thread", "thread/goal/get", JSONObject().put("threadId", thread))
-            vm.refresh("queue:$thread", "thread/queue/list",
-                JSONObject().put("threadId", thread).put("limit", 100))
-        }
+    LaunchedEffect(readScope) {
+        readScope?.let(vm.conversationActions::refreshTaskPanels)
     }
     val planApprovalBusy by vm.planApprovalBusy.collectAsStateWithLifecycle()
     var confirmPlan by remember(thread) { mutableStateOf(false) }
@@ -167,11 +168,10 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     } ?: MediaAnalysisController.State()
     var mediaChoice by remember(draftOwner, mediaModel, previewAccountRevision, previewEpoch) { mutableStateOf<Triple<String, MediaAnalysisMode, Boolean>?>(null) }
     var reviewMedia by remember(draftOwner, mediaModel, previewAccountRevision, previewEpoch) { mutableStateOf(false) }
-    LaunchedEffect(draftOwner, analysisModel, selectedModel, previewAccountRevision, previewEpoch, status, busy) {
-        if (!busy && status == EngineStatus.Connected) {
-            vm.composerContent.mediaAnalysis.restore(draftOwner, analysisModel)
-            vm.composerContent.liveScreenAnalysis.restore(draftOwner, analysisModel)
-        }
+    val restoreAnalysis = if (!busy && status == EngineStatus.Connected && previewEpoch != null)
+        ComposerAnalysisReadScope(draftOwner, analysisModel, selectedModel, previewAccountRevision, previewEpoch!!) else null
+    LaunchedEffect(restoreAnalysis) {
+        restoreAnalysis?.let { vm.composerContent.restoreAnalysis(it) }
     }
     val screenConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         vm.composerContent.finishScreenShare(if (result.resultCode == android.app.Activity.RESULT_OK) result.data else null)
@@ -404,6 +404,23 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
             if (voiceOpen && realtimeVoice != null && thread != null) {
                 RealtimeVoiceSheet(vm, thread, realtimeVoice) { voiceOpen = false }
             }
+            val voiceAvailable = vm.composerContent.canRecognizeSpeech()
+            val voiceEnabled = !switching && !transferBusy && !attachmentBusy && !documentBusy
+            val beginVoice: () -> Unit = {
+                keyboard?.hide()
+                vm.composerContent.beginVoice(draftOwner, selectedWorkspace)?.let { intent ->
+                    try { voicePicker.launch(intent) }
+                    catch (failure: Exception) {
+                        vm.composerContent.finishVoice(null)
+                        vm.composerContent.pickerFailure(failure)
+                    }
+                }
+                Unit
+            }
+            val voiceInMenu = voiceAvailable && !CodexViewportPolicy.composerVoiceVisible(
+                voiceAvailable, draft.isEmpty(), snapshot.hasInput, busy, stopping, sending)
+            val voiceAction = CodexSheetAction("语音输入", CodexGlyph.Microphone, beginVoice,
+                enabled = voiceEnabled && !sending && !stopping, testTag = "composer-add-voice")
             ConversationComposer(
                 draft = draft, shortcuts = tools,
                 onDraftChange = { vm.editComposerText(draftOwner, it) },
@@ -415,27 +432,14 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
                 onStop = stopCurrentTurn,
                 onSend = { vm.submitComposerDraft(snapshot, "steer", thread, activeTurn, busy, draftOwner) },
                 hasInput = snapshot.hasInput,
-                onVoice = if (vm.composerContent.canRecognizeSpeech()) ({
-                    keyboard?.hide()
-                    vm.composerContent.beginVoice(draftOwner, selectedWorkspace)?.let { intent ->
-                        try { voicePicker.launch(intent) }
-                        catch (failure: Exception) {
-                            vm.composerContent.finishVoice(null)
-                            vm.composerContent.pickerFailure(failure)
-                        }
-                    }
-                }) else null,
-                voiceEnabled = !switching && !transferBusy && !attachmentBusy && !documentBusy,
+                onVoice = if (voiceAvailable) beginVoice else null,
+                voiceEnabled = voiceEnabled,
                 imageImporting = attachmentBusy || documentBusy,
                 onAddContent = { composerMenu = "add" },
                 compactControls = compactWorkArea,
-                modelLabel = (if (busy) "下轮 · " else "") +
-                    (ComposerModelPolicy.model(availableModels, shownModel)
-                        ?.optString("displayName")?.takeIf { it.isNotBlank() }
-                        ?: shownModel.ifBlank { if (thread == null) "默认模型" else "沿用会话模型" }),
+                modelLabel = ComposerModelPolicy.model(availableModels, displayModel)
+                    ?.optString("displayName")?.takeIf { it.isNotBlank() } ?: displayModel,
                 modeLabel = selectedMode,
-                effortLabel = PresentationPolicy.reasoningLabel(shownEffort),
-                providerLabel = providerLabel,
                 optionsEnabled = optionsEnabled,
                 modelOptionsEnabled = modelOptionsEnabled,
                 onModel = { composerMenu = "models" },
@@ -471,15 +475,17 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
                 },
                 addMenu = {
                     if (composerMenu == "add" && remote != null) CodexFloatingActionMenu(title = "远端任务",
-                        onDismiss = { closeComposerMenu("add") }, actions = listOf(
-                            CodexSheetAction("查看远端文件", CodexGlyph.Project, { navigate("files") },
-                                description = "由远端智能体读取；手机附件不会自动上传"),
-                            CodexSheetAction("远端命令", CodexGlyph.Terminal, { navigate("terminal") }),
-                            CodexSheetAction("工具与扩展", CodexGlyph.Hub, { composerMenu = "capabilities" })
-                        ))
+                        onDismiss = { closeComposerMenu("add") }, actions = buildList {
+                            if (voiceInMenu) add(voiceAction)
+                            add(CodexSheetAction("查看远端文件", CodexGlyph.Project, { navigate("files") },
+                                description = "由远端智能体读取；手机附件不会自动上传"))
+                            add(CodexSheetAction("远端命令", CodexGlyph.Terminal, { navigate("terminal") }))
+                            add(CodexSheetAction("工具与扩展", CodexGlyph.Hub, { composerMenu = "capabilities" }))
+                        })
                     if (composerMenu == "add" && remote == null) CodexFloatingActionMenu(title = "添加内容",
                         showDescriptions = false, onDismiss = { closeComposerMenu("add") },
                         actions = buildList {
+                            if (voiceInMenu) add(voiceAction)
                             add(CodexSheetAction("媒体附件", CodexGlyph.Photo, onClick = {
                                 if (vm.beginImageSelection(draftOwner)) {
                                     try { mediaPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "audio/*", "video/mp4", "application/ogg")) }
@@ -490,7 +496,7 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
                                 }
                             }, enabled = attachedImages.size < LocalImageAttachments.MAX_FILES,
                                 description = "图片、音频、MP4 视频统一添加；按模型能力处理", testTag = "composer-add-media"))
-                            add(CodexSheetAction("共享屏幕", CodexGlyph.Photo, onClick = {
+                            add(CodexSheetAction("共享屏幕", CodexGlyph.Computer, onClick = {
                                 if (sharing.token == null) vm.composerContent.beginScreenShare(draftOwner)?.let { request ->
                                     try { screenConsent.launch(request) }
                                     catch (failure: Exception) {

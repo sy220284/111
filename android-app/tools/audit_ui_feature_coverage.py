@@ -47,8 +47,8 @@ FEATURE = re.compile(
 # The shell dispatches sheets to exactly one contextual overlay; they should not
 # silently turn back into top-level pages when the catalog grows.
 SHEET_DISPATCH = {
-    "threads": ("openDrawer()", "SidebarSessions("),
-    "search": ("openDrawer()", "SidebarSessions("),
+    "threads": ("openDrawer()", "SidebarDirectorySurface("),
+    "search": ("openDrawer()", "SidebarDirectorySurface("),
     "approvals": ('openSheet("approvals")', "ApprovalQuickSheet("),
     "goals": ('openSheet("goals")', "ThreadGoalSheet("),
     "queue": ('openSheet("queue")', "ThreadQueueQuickSheet("),
@@ -119,6 +119,18 @@ def _sheet_route_handlers(navigation: str) -> dict[str, str]:
     return result
 
 
+def _sidebar_directory_connected(files: dict[str, str]) -> bool:
+    """Validate the current shell -> directory owner -> interactive list chain."""
+    shell = files.get("AppNavigation.kt", "")
+    sidebar = files.get("SidebarSessions.kt", "")
+    wrapper = re.search(r'\bfun\s+SidebarDirectorySurface\s*\([^{}]*\)\s*\{', sidebar)
+    if wrapper is None or not re.search(r'\bSidebarDirectorySurface\s*\(', shell):
+        return False
+    body = _braced_body(sidebar, wrapper.end() - 1)
+    return (bool(re.search(r'\bSidebarSessions\s*\(', body))
+            and bool(re.search(r'\bfun\s+SidebarSessions\s*\(', sidebar)))
+
+
 def audit_surface_hierarchy(files: dict[str, str], page_ids: set[str]) -> dict:
     code = files.get("UiFeatureCatalog.kt", "")
     navigation = files.get("AppNavigation.kt", "")
@@ -154,6 +166,7 @@ def audit_surface_hierarchy(files: dict[str, str], page_ids: set[str]) -> dict:
                 missing_surfaces.append(f"{name}:缺少弹层归属")
             elif (name not in route_handlers
                   or expected[0] not in route_handlers[name] or expected[1] not in navigation
+                  or (name in {"threads", "search"} and not _sidebar_directory_connected(files))
                   or (name not in {"threads", "search"} and
                       not re.search(r'if \(activeSheet == "' + re.escape(name) +
                                     r'"\)[^\n]*(?:\n[^\n]*){0,2}?' + re.escape(expected[1]), navigation))):
@@ -307,11 +320,13 @@ def audit_sources(files, contracts, payload):
     # Threads and search are logical capabilities of the same drawer, not pages.
     # Verify actual navigation and the single owner instead of requiring dummy page handlers.
     shell = files["AppNavigation.kt"]
-    if '"threads", "search" -> {' in shell and "SidebarSessions(" in shell:
+    drawer_routes = _sheet_route_handlers(shell)
+    if _sidebar_directory_connected(files):
         for name in ("threads", "search"):
             if name in routes:
                 raise ValueError(f"会话能力 {name} 重复注册为独立页面")
-            routes[name] = "SidebarSessions"
+            if "openDrawer()" in drawer_routes.get(name, ""):
+                routes[name] = "SidebarSessions"
     if "ComposerPermissionControl(" in files.get("ConversationScreen.kt", "") and "security" not in routes:
         routes["security"] = "ComposerPermissionControl"
 

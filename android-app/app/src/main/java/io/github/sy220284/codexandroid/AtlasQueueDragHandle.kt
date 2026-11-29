@@ -33,6 +33,6 @@ internal fun AtlasQueueDragHandle(position: Int, total: Int, enabled: Boolean, i
                 move(amount.y)
             }
         }) {
-        AtlasSequenceBadge(position, total)
+        AtlasSequenceBadge(position, total, announce = false)
     }
 }

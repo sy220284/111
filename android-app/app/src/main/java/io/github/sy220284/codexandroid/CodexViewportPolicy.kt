@@ -3,6 +3,7 @@ package io.github.sy220284.codexandroid
 internal data class CodexPageSpacing(val horizontal: Float, val vertical: Float, val gap: Float)
 
 internal data class CodexMenuBudget(val width: Float, val height: Float, val top: Float)
+internal data class ComposerFooterSlot(val index: Int, val fraction: Float)
 
 /** All budgets are in dp. Never demand more space than the actual window has. */
 internal object CodexViewportPolicy {
@@ -24,11 +25,55 @@ internal object CodexViewportPolicy {
         return width >= count * itemWidth + (count - 1) * gap
     }
 
-    /** Reserve the full touch targets first, then protect model/provider/effort readability. */
-    fun composerModelOwnRow(width: Float, fontScale: Float, iconActions: Int): Boolean {
-        require(width >= 0 && fontScale > 0 && iconActions in 2..4)
-        return width - 48f * iconActions < 132f * maxOf(1f, fontScale)
+    const val composerMinimumInputWidth = 120f
+    const val actionTarget = 48f
+    const val floatingMenuWidth = 248f
+    const val wideFloatingMenuWidth = 280f
+
+    fun composerInline(width: Float, actionCount: Int, fontScale: Float): Boolean =
+        width >= actionCount * actionTarget + composerMinimumInputWidth * maxOf(1f, fontScale)
+
+    /** Permission/model share the available label space; mode and more keep
+     * their explicit widths. Reflow into ordered rows only when needed. */
+    fun composerFooter(width: Float, fontScale: Float, hasPermission: Boolean): List<List<ComposerFooterSlot>> {
+        require(width > 0 && fontScale > 0)
+        val scale = maxOf(1f, fontScale)
+        val mode = 42f + 36f * scale
+        val model = 18f + 80f * scale
+        val permission = 40f + 48f * scale
+        val widths = if (hasPermission) listOf(permission, model, mode, actionTarget) else listOf(model, mode, actionTarget)
+        fun row(indices: List<Int>, stretch: Boolean): List<ComposerFooterSlot> {
+            val total = indices.sumOf { widths[it].toDouble() }.toFloat()
+            val spare = if (stretch) (width - total).coerceAtLeast(0f) else 0f
+            val labels = indices.count { it < widths.size - 2 }
+            return indices.map { i ->
+                val addition = if (i < widths.size - 2 && labels > 0) spare / labels else 0f
+                ComposerFooterSlot(i, (widths[i] + addition).coerceAtMost(width) / width)
+            }
+        }
+        if (width >= widths.sum()) return listOf(row(widths.indices.toList(), true))
+        val rows = mutableListOf<List<ComposerFooterSlot>>()
+        val labels = (0 until widths.size - 2).toList()
+        if (labels.sumOf { widths[it].toDouble() } <= width) rows += listOf(row(labels, true))
+        else labels.forEach { rows += listOf(listOf(ComposerFooterSlot(it, 1f))) }
+        val trailing = (widths.size - 2 until widths.size).toList()
+        if (width >= mode + actionTarget) rows += listOf(row(trailing, false))
+        else trailing.forEach { rows += listOf(listOf(ComposerFooterSlot(it, minOf(1f, widths[it] / width)))) }
+        return rows
     }
+
+    fun modelMenuFits(height: Float, fontScale: Float): Boolean =
+        height >= 48f * 3 + 120f * maxOf(1f, fontScale)
+
+    fun nestedReaderHeight(height: Float): Float = minOf(360f, height * .5f)
+
+    /** Empty and unfocused is one line; editing or a retained draft is two lines. */
+    fun composerVoiceVisible(supported: Boolean, emptyText: Boolean, hasInput: Boolean,
+        running: Boolean, stopping: Boolean, sending: Boolean): Boolean =
+        supported && emptyText && !hasInput && !running && !stopping && !sending
+
+    fun composerInputLines(focused: Boolean, hasDraft: Boolean): Int =
+        if (focused || hasDraft) 2 else 1
 
     fun pageSpacing(width: Float, height: Float, compact: Boolean): CodexPageSpacing {
         require(width > 0 && height > 0)

@@ -1,21 +1,38 @@
 #!/usr/bin/env python3
 """Require actual identical, unique successful test sets across all four configurations and eight independent shards."""
+from bisect import bisect_right
+from collections import Counter
 import json
 import math
 import re
 import os
 import sys
 from pathlib import Path
-from device_matrix import CONFIG, MODES, PROFILES, dimensions, INDEPENDENT_IDS, independent_device, minimum_tests, SHARDS, audit_theme
+from device_matrix import CONFIG, MODES, PROFILES, dimensions, INDEPENDENT_IDS, independent_device, minimum_tests, SHARDS, audit_theme, shard_classes
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
+NAVIGATION_STAGES = ("drawer_open", "drawer_close_settings_entrance", "settings_back_chat_entrance")
+REPLY_STAGES = ("reply_stream_initial", "reply_scroll_drag", "reply_stream_while_reading",
+                "reply_scroll_return", "reply_stream_finish")
+FULL_MOTION_STAGES = NAVIGATION_STAGES * 4 + REPLY_STAGES
+
+
 def validate_motion(frames):
     values = frames["frame_ns"]
     deadlines = frames["deadline_ns"]
+    vsyncs = frames["intended_vsync_ns"]
+    markers = frames["stage_starts"]
     n = frames["frames"]
+    if (frames["scenario"] != "drawer_settings_back_4_rounds"
+        or frames["scenario_completed"] is not True
+        or frames["long_reply_scroll_anchor_verified"] is not True
+        or type(frames["completed_drawer_rounds"]) is not int
+        or frames["completed_drawer_rounds"] != 4):
+        raise ValueError("Full navigation and reading scenario did not complete")
     if (type(n) is not int or n < 12 or len(values) != n or len(deadlines) != n
+        or len(vsyncs) != n or any(type(x) is not int or x <= 0 for x in vsyncs)
         or frames["listener_dropped"] != 0
         or "Pipeline=Skia (OpenGL)" not in frames["renderer_pipelines"]
         or any(type(x) is not int or x <= 0 for x in values)
@@ -26,6 +43,45 @@ def validate_motion(frames):
     if (not math.isclose(frames["p95_ms"], p95, rel_tol=1e-9, abs_tol=1e-9)
         or frames["very_slow_frames"] != slow or p95 > 120 or slow / n > .15):
         raise ValueError("Raw motion samples exceed budget or disagree with reported metrics")
+    refresh = frames["refresh_hz"]
+    if type(refresh) not in (int, float) or not math.isfinite(refresh) or refresh <= 0:
+        raise ValueError("Missing actual display refresh rate")
+    missed = sum(value > (deadline if deadline > 0 else 1_000_000_000 / refresh)
+                 for value, deadline in zip(values, deadlines))
+    if frames["deadline_misses"] != missed:
+        raise ValueError("Raw deadline misses disagree with reported metrics")
+    starts = [item["time_ns"] for item in markers]
+    names = [item["stage"] for item in markers]
+    if (tuple(names) != FULL_MOTION_STAGES or any(type(x) is not int or x <= 0 for x in starts)
+        or any(a >= b for a, b in zip(starts, starts[1:]))):
+        raise ValueError("Missing or invalid four-round stage sequence")
+    by_occurrence = [[] for _ in starts]
+    counts = Counter()
+    for vsync, value in zip(vsyncs, values):
+        index = bisect_right(starts, vsync) - 1
+        if index < 0:
+            counts["startup"] += 1
+        else:
+            by_occurrence[index].append(value)
+            counts[names[index]] += 1
+    # Offscreen appends may draw no frame while the reader holds position.
+    # Every visible navigation transition needs its own measured frame.
+    for index, (name, samples) in enumerate(zip(names, by_occurrence)):
+        if name != "reply_stream_while_reading" and not samples:
+            raise ValueError(f"No rendered frame for stage {index + 1}: {name}")
+    reported = frames["navigation_stage_metrics"]
+    if set(reported) != set(counts) or any(reported[name]["frames"] != count for name, count in counts.items()):
+        raise ValueError("Stage frame counts disagree with raw motion samples")
+    rounds = frames["drawer_open_rounds"]
+    if len(rounds) != 4:
+        raise ValueError("Missing individual drawer opening evidence")
+    for i, item in enumerate(rounds):
+        samples = sorted(by_occurrence[i * len(NAVIGATION_STAGES)])
+        actual_p95 = samples[math.ceil(len(samples) * .95) - 1] / 1_000_000
+        if (item["round"] != i + 1 or item["kind"] != ("first_open" if i == 0 else "reopen")
+            or item["frames"] != len(samples)
+            or not math.isclose(item["p95_ms"], actual_p95, rel_tol=1e-9, abs_tol=1e-9)):
+            raise ValueError("Drawer opening evidence disagrees with raw frame samples")
 
 def design_review(observations):
     """Design readiness is distinct from the functional CI result.
@@ -47,7 +103,30 @@ def design_review(observations):
             issues.append(f"{device}: 动效专项失败或缺失")
     return {"status": "blocked" if issues else "manual_review_required", "issues": issues}
 
-def validate(root, source):
+# The current checkout is independent of the runner's reported successful IDs.
+# Matrix classes use ordinary Kotlin JUnit4 methods; reject unsupported test
+# declaration shapes instead of silently ignoring cases.
+TEST_PACKAGE = "io.github.sy220284.codexandroid"
+TEST_SOURCE = Path(__file__).resolve().parents[1] / "app/src/androidTest/java" / TEST_PACKAGE.replace(".", "/")
+TEST_METHOD = re.compile(r"(?m)^\s*@Test(?:\([^\n]*\))?\s+fun\s+([A-Za-z_]\w*)\s*\(")
+
+def declared_test_ids(source_dir, class_name):
+    path = source_dir / (class_name + ".kt")
+    text = path.read_text(encoding="utf-8")
+    names = TEST_METHOD.findall(text)
+    if (not names or len(names) != len(set(names))
+        or len(names) != len(re.findall(r"(?m)^\s*@(?:org\.junit\.)?Test\b", text))
+        or re.search(r"(?m)^\s*@(?:org\.junit\.)?Ignore\b", text)
+        or not re.search(r"(?m)^package\s+" + re.escape(TEST_PACKAGE) + r"\s*$", text)
+        or not re.search(r"(?m)^class\s+" + re.escape(class_name) + r"\b", text)):
+        raise ValueError(f"Cannot establish complete JUnit inventory: {path}")
+    return {f"{TEST_PACKAGE}.{class_name}#{name}" for name in names}
+
+def expected_test_ids(source_dir, profile, mode):
+    return set().union(*(declared_test_ids(source_dir, cls)
+                         for shard in SHARDS for cls in shard_classes(profile, mode, shard)))
+
+def validate(root, source, test_source_dir=TEST_SOURCE):
     expected = {(profile, mode) for profile in PROFILES for mode in MODES}
     expected_dirs = {f"ui-proof-{p}-{m}" for p,m in expected}
     present_dirs = {p.name for p in root.iterdir()} if root.is_dir() else set()
@@ -95,6 +174,9 @@ def validate(root, source):
             if len(ids) < minimum_tests(profile,mode) or len(ids) != report["tests"] or len(set(ids)) != len(ids):
                 raise ValueError("Missing or duplicate test completions")
             actual=set(ids)
+            declared = expected_test_ids(test_source_dir, profile, mode)
+            if actual != declared:
+                raise ValueError(f"Source test inventory mismatch: missing={sorted(declared-actual)}, unexpected={sorted(actual-declared)}")
             platform={i for i in actual if ".SelfUpdateInstallerIntentInstrumentedTest#" in i}
             if platform != (INDEPENDENT_IDS if independent_device(profile,mode) else set()):
                 raise ValueError(f"{profile}/{mode}: missing or unexpected screen-independent installer cases")

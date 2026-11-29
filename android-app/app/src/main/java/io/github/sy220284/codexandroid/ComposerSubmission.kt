@@ -83,7 +83,7 @@ internal fun CodexViewModel.submitRunningComposer(draft: ComposerDraft, followUp
                     .put("input", TurnRequestContract.input(draft.text, draft.images, draft.references))
                 dispatched = true
                 outcome = null
-                bridge.request("thread/queue/add", params, expectedSession = epoch, sendPermit = permit)
+                owner.request(this@submitRunningComposer, "thread/queue/add", params)
                 outcome = true
                 accepted()
                 actionFeedback.tryEmit(ActionFeedbackReceipt("已加入后续指令"))
@@ -103,7 +103,7 @@ internal fun CodexViewModel.submitRunningComposer(draft: ComposerDraft, followUp
                 check(threadExecutions.value[thread]?.turnId == turn) { "当前运行回合已变化，原指令已保留" }
                 dispatched = true
                 outcome = null
-                bridge.request("turn/steer", params, expectedSession = epoch, sendPermit = permit)
+                owner.request(this@submitRunningComposer, "turn/steer", params)
                 outcome = true
                 accepted()
                 actionFeedback.tryEmit(ActionFeedbackReceipt("引导指令已发送"))
@@ -112,6 +112,10 @@ internal fun CodexViewModel.submitRunningComposer(draft: ComposerDraft, followUp
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (failure: Exception) {
+            // A different account must not receive the previous account's
+            // failure. A lost connection in the same account still needs the
+            // ambiguous-result warning and persisted async-reply receipt.
+            if (owner.account != catalogWarmup.accountRevision.value) return@launch
             val method = if (queue) "thread/queue/add" else "turn/steer"
             if (failure is RpcServerRejection && failure.method == method) outcome = false
             val reason = failure.message ?: "发送失败"
@@ -119,12 +123,12 @@ internal fun CodexViewModel.submitRunningComposer(draft: ComposerDraft, followUp
                 "$reason；发送结果尚未确认，原输入已保留，请先核对当前消息或队列再重试"
             else "$reason；原输入已保留"
             errors.value = errors.value + (key to message)
-            if (queue && dispatched)
+            if (queue && dispatched && owner.current(this@submitRunningComposer))
                 refresh("queue:$thread", "thread/queue/list", JSONObject().put("threadId", thread).put("limit", 100))
         } finally {
             pendingComposerImages.value = pendingComposerImages.value - draft.images.toSet()
             if (queue) loading.value = loading.value - key else steerBusy.value = false
-            onSettled(outcome)
+            if (owner.account == catalogWarmup.accountRevision.value) onSettled(outcome)
         }
     }
 }
@@ -195,13 +199,14 @@ internal fun CodexViewModel.startQueuedComposer(threadId: String, queuedId: Stri
                     if (activeThread.value == threadId) running.value = true
                 }
             }
+            if (owner.account != catalogWarmup.accountRevision.value) return@launch
             val reason = failure.message ?: "无法启动后续指令"
             val message = if (definite) reason else "$reason；启动结果尚未确认，请核对队列和运行状态，避免重复执行"
             errors.value = errors.value + (key to message)
             actionFeedback.tryEmit(ActionFeedbackCopy.failure("thread/queue/start", message))
         } finally {
             loading.value = loading.value - key
-            if (bridge.status.value == EngineStatus.Connected) {
+            if (owner.current(this@startQueuedComposer) && bridge.status.value == EngineStatus.Connected) {
                 refresh("queue:$threadId", "thread/queue/list", JSONObject().put("threadId", threadId).put("limit", 100))
                 sessions.refreshChanged(threadId)
             }

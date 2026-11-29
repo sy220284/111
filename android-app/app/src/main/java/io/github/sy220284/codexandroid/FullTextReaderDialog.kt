@@ -21,6 +21,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -67,6 +68,11 @@ internal fun FullTextReaderDialog(title: String, text: String,
             val hit = hits.getOrNull(currentMatch) ?: return@LaunchedEffect
             val parts = chunks ?: return@LaunchedEffect
             val index = ReaderTextIndex.chunkIndex(parts, hit)
+            // A search result is an explicit location request, never passive tail following.
+            snapshotFlow {
+                val info = state.layoutInfo
+                ReadingViewportPolicy.canLocate(index, info.totalItemsCount, info.viewportSize.height)
+            }.first { it }
             if (state.layoutInfo.visibleItemsInfo.none { it.index == index } || layouts[index] == null) {
                 state.scrollToItem(index)
             }
@@ -87,7 +93,7 @@ internal fun FullTextReaderDialog(title: String, text: String,
                         CodexIcon(CodexGlyph.ArrowBack, contentDescription = "关闭全文阅读")
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text("完整内容 · ${text.length} 字符", color = Ink.muted,
                             style = MaterialTheme.typography.labelMedium)
                     }

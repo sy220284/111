@@ -280,10 +280,52 @@ class UiPopulatedSubpagesInstrumentedTest {
         capture("audit-rtl-200font-bulk-android.png")
     }
 
-    @Test fun darkAppearanceWithSystemDoubleFontRemainsReachable() {
-        val originalDark = UiPreferences.darkMode.value
+    @Test fun themeChoiceUsesRadioSemanticsAndSystemUpdatesActualInk() {
+        val original = UiPreferences.themeMode.value
+        val system = android.content.res.Configuration(
+            InstrumentationRegistry.getInstrumentation().targetContext.resources.configuration)
+        val night = android.content.res.Configuration(system).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        val day = android.content.res.Configuration(system).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                android.content.res.Configuration.UI_MODE_NIGHT_NO
+        }
         try {
-            rule.runOnIdle { UiPreferences.setDarkMode(true) }
+            rule.runOnIdle {
+                UiPreferences.updateSystemTheme(day)
+                UiPreferences.setThemeMode(UiThemeMode.Light)
+            }
+            rule.setContent {
+                CodexTheme {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        AppearanceInlineControls()
+                        androidx.compose.material3.Text(Ink.canvas.toString(), Modifier.testTag("actual-theme-ink"))
+                    }
+                }
+            }
+            rule.onNodeWithTag("appearance-theme-light").assertIsSelected()
+            rule.onNodeWithTag("appearance-theme-system").performScrollTo().performClick().assertIsSelected()
+            rule.runOnIdle { UiPreferences.updateSystemTheme(night) }
+            rule.onNodeWithTag("actual-theme-ink").assertTextEquals(themePreviewPalette(true).background.toString())
+            rule.onNodeWithTag("appearance-theme-light").performScrollTo().performClick().assertIsSelected()
+            rule.onNodeWithTag("actual-theme-ink").assertTextEquals(themePreviewPalette(false).background.toString())
+            rule.runOnIdle { UiPreferences.updateSystemTheme(day) }
+            rule.onNodeWithTag("appearance-theme-dark").performScrollTo().performClick().assertIsSelected()
+            rule.onNodeWithTag("actual-theme-ink").assertTextEquals(themePreviewPalette(true).background.toString())
+        } finally {
+            rule.runOnIdle {
+                UiPreferences.updateSystemTheme(system)
+                UiPreferences.setThemeMode(original)
+            }
+        }
+    }
+
+    @Test fun darkAppearanceWithSystemDoubleFontRemainsReachable() {
+        val originalDark = UiPreferences.themeMode.value
+        try {
+            rule.runOnIdle { UiPreferences.setThemeMode(UiThemeMode.Dark) }
             rule.setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f, fontScale = 2f)) {
                     CodexTheme {
@@ -302,7 +344,7 @@ class UiPopulatedSubpagesInstrumentedTest {
             rule.onNodeWithText("界面配色").performScrollTo().assertIsDisplayed()
             capture("audit-dark-200font-appearance-android.png")
         } finally {
-            rule.runOnIdle { UiPreferences.setDarkMode(originalDark) }
+            rule.runOnIdle { UiPreferences.setThemeMode(originalDark) }
         }
     }
 
@@ -566,21 +608,20 @@ class UiPopulatedSubpagesInstrumentedTest {
     }
 
     @Test fun composerKeepsStopAndSteerReachableDuringActiveTurn() {
-        var sent = false
-        var queued = false
-        var stopped = false
+        val actions = mutableListOf<Pair<String, String>>()
         var runningDraft by mutableStateOf("")
         rule.setContent {
             CodexTheme {
                 androidx.compose.foundation.layout.Column {
                     ComposerQueueAction(visible = runningDraft.isNotBlank(), enabled = true,
-                        onQueue = { queued = true; runningDraft = "" })
+                        onQueue = { actions += "queue" to runningDraft; runningDraft = "" })
                     ConversationComposer(
                         draft = runningDraft, onDraftChange = { runningDraft = it },
                         attachedCount = 0, connected = true,
                         running = true, stopping = false,
                         canStop = true, canSend = runningDraft.isNotBlank(), sending = false,
-                        onStop = { stopped = true }, onSend = { sent = true; runningDraft = "" }
+                        onStop = { actions += "stop" to runningDraft },
+                        onSend = { actions += "steer" to runningDraft; runningDraft = "" }
                     )
                 }
             }
@@ -598,11 +639,11 @@ class UiPopulatedSubpagesInstrumentedTest {
         rule.onNodeWithTag("composer-send").assertIsDisplayed()
         rule.onNode(hasTestTag("composer-stop") and hasAnyAncestor(hasTestTag("conversation-composer"))).assertIsDisplayed()
         rule.onNodeWithTag("composer-stop").performClick()
-        rule.runOnIdle { assertEquals(true, stopped); stopped = false }
+        rule.runOnIdle { assertEquals(listOf("stop" to "检查这一轮修改"), actions) }
         rule.onNodeWithTag("composer-input").assertTextContains("检查这一轮修改")
         capture("audit-composer-running-android.png")
         rule.onNodeWithTag("composer-send-queue").performClick()
-        rule.runOnIdle { assertEquals(true, queued) }
+        rule.runOnIdle { assertEquals(listOf("stop" to "检查这一轮修改", "queue" to "检查这一轮修改"), actions) }
         rule.onNodeWithTag("composer-send-queue").assertDoesNotExist()
         rule.onNodeWithTag("composer-stop").assertIsDisplayed()
         rule.onNodeWithTag("composer-send").assertDoesNotExist()
@@ -611,9 +652,37 @@ class UiPopulatedSubpagesInstrumentedTest {
         rule.onNodeWithTag("composer-send-queue").assertDoesNotExist()
         rule.onNodeWithTag("composer-stop").performClick()
         rule.runOnIdle {
-            assertEquals(true, stopped)
-            assertEquals(true, sent)
+            assertEquals(listOf("stop" to "检查这一轮修改", "queue" to "检查这一轮修改",
+                "steer" to "补充当前任务", "stop" to ""), actions)
+            assertEquals("", runningDraft)
         }
+    }
+
+    @Test fun narrowRunningComposerPreservesEditorAndAllFiveActions() {
+        var draft by mutableStateOf("需要检查")
+        rule.setContent {
+            CodexTheme {
+                Box(Modifier.width(320.dp)) {
+                    ConversationComposer(draft, { draft = it }, 0, true, true, false,
+                        true, true, false, {}, {}, onVoice = {})
+                }
+            }
+        }
+        rule.onNodeWithTag("composer-expand").assertDoesNotExist()
+        rule.onNodeWithTag("composer-voice").assertDoesNotExist()
+        rule.onNodeWithText("引导").assertIsDisplayed()
+        val tags = listOf("composer-input", "composer-plus", "composer-send", "composer-stop")
+        val bounds = tags.map { rule.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+        assertTrue(bounds.first().width + 2 >= with(rule.density) { 120.dp.toPx() })
+        for (i in bounds.indices) for (j in i + 1 until bounds.size) {
+            val a = bounds[i]; val b = bounds[j]
+            assertTrue("Overlapping composer controls", minOf(a.right, b.right) - maxOf(a.left, b.left) <= 2f ||
+                minOf(a.bottom, b.bottom) - maxOf(a.top, b.top) <= 2f)
+        }
+        val longDraft = (1..6).joinToString("\n") { "需要检查 $it" }
+        rule.runOnIdle { draft = longDraft }
+        rule.onNodeWithTag("composer-expand").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("composer-expanded-input").assertTextContains(longDraft)
     }
 
     @Test fun conversationApprovalSheetRendersActualCommandAndDecision() {

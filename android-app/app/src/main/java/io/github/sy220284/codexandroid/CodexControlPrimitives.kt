@@ -201,7 +201,8 @@ internal fun Modifier.codexSelectable(selected: Boolean, enabled: Boolean = true
 /** Discrete native slider; callers commit only when a gesture or accessibility adjustment ends. */
 @Composable
 internal fun CodexDiscreteSlider(index: Int, count: Int, enabled: Boolean,
-    onPreview: (Int) -> Unit, onFinished: () -> Unit, modifier: Modifier = Modifier) {
+    onPreview: (Int) -> Unit, onFinished: () -> Unit, modifier: Modifier = Modifier,
+    accent: Color = Ink.copper) {
     require(count >= 2)
     Slider(
         value = index.coerceIn(0, count - 1).toFloat(),
@@ -211,7 +212,7 @@ internal fun CodexDiscreteSlider(index: Int, count: Int, enabled: Boolean,
         steps = count - 2,
         enabled = enabled,
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
-        colors = SliderDefaults.colors(thumbColor = Ink.copper, activeTrackColor = Ink.copper,
+        colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent,
             inactiveTrackColor = Ink.border)
     )
 }

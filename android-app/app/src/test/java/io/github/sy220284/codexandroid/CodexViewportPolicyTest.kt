@@ -46,16 +46,50 @@ class CodexViewportPolicyTest {
         assertFalse(CodexViewportPolicy.fitsActions(240f, 1f, 2, 132f))
     }
 
-    @Test fun composerReservesModelAndAllTouchTargetsBeforeReflow() {
-        assertFalse(CodexViewportPolicy.composerModelOwnRow(320f, 1f, 3))
-        assertTrue(CodexViewportPolicy.composerModelOwnRow(320f, 1f, 4))
-        for (width in listOf(240f, 320f, 360f, 393f, 411f, 600f))
-            for (scale in listOf(1f, 1.25f, 1.5f, 2f))
-                for (icons in 2..4) {
-                    val available = width - 48f * icons
-                    assertEquals(available < 132f * maxOf(1f, scale),
-                        CodexViewportPolicy.composerModelOwnRow(width, scale, icons))
+    @Test fun composerReservesExistingMinimumEditorWidthAndReflowsAllActions() {
+        assertFalse(CodexViewportPolicy.composerInline(320f, 5, 1f))
+        assertTrue(CodexViewportPolicy.composerInline(320f, 4, 1f))
+        assertFalse(CodexViewportPolicy.composerInline(320f, 4, 1.5f))
+        assertTrue(CodexViewportPolicy.composerInline(360f, 5, 1f))
+        assertFalse(CodexViewportPolicy.modelMenuFits(220f, 1f))
+        assertTrue(CodexViewportPolicy.modelMenuFits(300f, 1f))
+        assertFalse(CodexViewportPolicy.modelMenuFits(300f, 1.5f))
+        assertEquals(160f, CodexViewportPolicy.nestedReaderHeight(320f), 0f)
+        assertEquals(360f, CodexViewportPolicy.nestedReaderHeight(915f), 0f)
+    }
+
+    @Test fun composerFooterKeepsOrderedTouchTargetsAndAdaptsToLargeText() {
+        val normal = CodexViewportPolicy.composerFooter(332f, 1f, true)
+        assertEquals(1, normal.size)
+        assertEquals(listOf(0, 1, 2, 3), normal.single().map { it.index })
+        val narrow = CodexViewportPolicy.composerFooter(292f, 1.5f, true)
+        assertTrue(narrow.size > 1)
+        for (width in listOf(200f, 292f, 332f, 600f)) for (scale in listOf(1f, 1.5f, 2f))
+            for (permission in listOf(false, true)) {
+                val rows = CodexViewportPolicy.composerFooter(width, scale, permission)
+                assertEquals((0 until if (permission) 4 else 3).toList(), rows.flatten().map { it.index })
+                rows.forEach { row ->
+                    assertTrue(row.sumOf { it.fraction.toDouble() } <= 1.00001)
+                    row.forEach { assertTrue(it.fraction * width >= 47.99f) }
                 }
+            }
+    }
+
+    @Test fun composerVoiceOnlyOccupiesTheEmptyIdleEditor() {
+        assertTrue(CodexViewportPolicy.composerVoiceVisible(true, true, false, false, false, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(false, true, false, false, false, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(true, false, true, false, false, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(true, true, true, false, false, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(true, true, false, true, false, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(true, true, false, false, true, false))
+        assertFalse(CodexViewportPolicy.composerVoiceVisible(true, true, false, false, false, true))
+    }
+
+    @Test fun composerUsesOneIdleLineAndTwoEditingLines() {
+        assertEquals(1, CodexViewportPolicy.composerInputLines(false, false))
+        assertEquals(2, CodexViewportPolicy.composerInputLines(true, false))
+        assertEquals(2, CodexViewportPolicy.composerInputLines(true, true))
+        assertEquals(2, CodexViewportPolicy.composerInputLines(false, true))
     }
 
     @Test fun pageSpacingAndWorkAreaFollowActualHeight() {

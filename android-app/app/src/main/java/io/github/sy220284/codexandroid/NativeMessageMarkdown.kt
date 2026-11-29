@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -17,9 +18,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -247,20 +251,30 @@ internal fun NativeMessageMarkdown(source: String, streaming: Boolean = false) {
 @Composable
 internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
     val blocks = page.blocks
+    val reading = LocalReplyReadingPage.current
     MessageSelectionContainer(blocks) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             var headingIndex = page.firstHeading
             blocks.forEachIndexed { blockIndex, prepared ->
                 val block = prepared.block
+                val blockHeading = if (block.kind == "heading") headingIndex++ else -1
                 key(blockIndex, block.kind) {
+                val measured = remember(reading, blockIndex, prepared) {
+                    reading?.let { ReplyContentReading.Node(it, blockIndex, prepared) }
+                }
+                DisposableEffect(measured) { onDispose { measured?.dispose() } }
+                val reportText: (TextLayoutResult) -> Unit = { measured?.textLayout(it) }
+                val textPosition = measured?.let { Modifier.onGloballyPositioned(it::textPosition) } ?: Modifier
+                val tableInteraction = if (block.kind == "table") rememberTableInteraction(block) else null
+                val content: @Composable () -> Unit = {
                 CompositionLocalProvider(LocalPreparedReplyBlock provides prepared) {
                 when (block.kind) {
-                    "code" -> MessageCodeBlock(block)
+                    "code" -> MessageCodeBlock(block, measured, textPosition, reportText)
                     in RichReplyContent.kinds -> NativeRichReplyBlock(block)
-                    "table" -> MessageTable(block)
+                    "table" -> MessageTable(block, measured, checkNotNull(tableInteraction))
                     "rule" -> HorizontalDivider(color = Ink.border)
                     "heading" -> {
-                        val index = headingIndex++
+                        val index = blockHeading
                         val navigation = LocalReplyHeadingNavigation.current
                         val requester = remember(index) { BringIntoViewRequester() }
                         LaunchedEffect(navigation, index) {
@@ -270,23 +284,30 @@ internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
                                 navigation.onReached()
                             }
                         }
-                        Text(replyInline(block.text), Modifier.padding(top = if (blockIndex == 0) 0.dp else 6.dp)
-                            .bringIntoViewRequester(requester).semantics { heading() },
-                            fontWeight = FontWeight.SemiBold, style = when (block.level) {
-                                1 -> MaterialTheme.typography.titleLarge
-                                2 -> MaterialTheme.typography.titleMedium
-                                else -> MaterialTheme.typography.titleSmall
-                            })
+                        Box(Modifier.padding(top = if (blockIndex == 0) 0.dp else 6.dp)) {
+                            Text(replyInline(block.text), textPosition.bringIntoViewRequester(requester).semantics { heading() },
+                                fontWeight = FontWeight.SemiBold, style = when (block.level) {
+                                    1 -> MaterialTheme.typography.titleLarge
+                                    2 -> MaterialTheme.typography.titleMedium
+                                    else -> MaterialTheme.typography.titleSmall
+                                }, onTextLayout = reportText)
+                        }
                     }
                     "bullet" -> Row(Modifier.fillMaxWidth().padding(start = (block.level * 12).dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(block.label, color = Ink.muted)
-                        Text(replyInline(block.text), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        Text(replyInline(block.text), Modifier.weight(1f).then(textPosition), style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
                     }
-                    "quote" -> MessageQuote(block)
-                    "stream-tail" -> Text(block.text, style = MaterialTheme.typography.bodyLarge)
-                    else -> Text(replyInline(block.text), style = MaterialTheme.typography.bodyLarge)
+                    "quote" -> MessageQuote(block, textPosition, reportText)
+                    "stream-tail" -> Text(block.text, textPosition, style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
+                    else -> Text(replyInline(block.text), textPosition, style = MaterialTheme.typography.bodyLarge, onTextLayout = reportText)
                 }
+                }
+                }
+                if (measured == null) content() else key(measured) {
+                    // A changed block receives its own actual layout receipt; an old
+                    // callback must never describe the newly parsed content.
+                    Box(Modifier.fillMaxWidth().onGloballyPositioned(measured::position)) { content() }
                 }
                 }
             }
@@ -295,7 +316,8 @@ internal fun PreparedMarkdownPage(page: ReplyRenderPage) {
 }
 
 @Composable
-private fun MessageCodeBlock(block: MessageBlock) {
+private fun MessageCodeBlock(block: MessageBlock, measured: ReplyContentReading.Node?,
+    textPosition: Modifier, reportText: (TextLayoutResult) -> Unit) {
     val copy = rememberConversationCopy()
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
         color = Ink.recessed) {
@@ -313,17 +335,23 @@ private fun MessageCodeBlock(block: MessageBlock) {
             HorizontalDivider(color = Ink.border)
             val prepared = checkNotNull(LocalPreparedReplyBlock.current)
             if (prepared.codeSlices.isEmpty()) {
-                Text(ReplyCodeHighlight.render(block.text, prepared.codeTokens), Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp),
-                    fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp)) {
+                    Text(ReplyCodeHighlight.render(block.text, prepared.codeTokens), textPosition,
+                        fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, onTextLayout = reportText)
+                }
             } else {
                 Text("长代码 · 区域内滚动 · 顶部复制完整代码", Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     color = Ink.muted, style = MaterialTheme.typography.labelSmall)
                 // Bound the inner viewport; never measure the entire code block on the UI thread.
-                LazyColumn(Modifier.fillMaxWidth().height(360.dp).horizontalScroll(rememberScrollState())
-                    .testTag("message-code-virtual"), contentPadding = PaddingValues(12.dp)) {
-                    itemsIndexed(prepared.codeSlices, key = { _, slice -> slice.start }) { _, slice ->
+                val reader = rememberNestedReplyReader(measured, prepared.codeSlices.size,
+                    { PreparedReplyBlock.tail(prepared.codeSlices[it].text) }, { prepared.codeSlices[it].start }, true)
+                LazyColumn(Modifier.fillMaxWidth().height(CodexViewportPolicy.nestedReaderHeight(rememberCodexViewport().height.value).dp).horizontalScroll(rememberScrollState())
+                    .testTag("message-code-virtual"), state = reader.state, contentPadding = PaddingValues(12.dp)) {
+                    itemsIndexed(prepared.codeSlices, key = { _, slice -> slice.start }) { index, slice ->
+                        DisposableEffect(reader, index) { onDispose { reader.dispose(index) } }
                         Text(ReplyCodeHighlight.render(slice.text, slice.tokens), fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall, softWrap = false)
+                            style = MaterialTheme.typography.bodySmall, softWrap = false,
+                            onTextLayout = { reader.report(index, it) })
                     }
                 }
             }
@@ -332,12 +360,12 @@ private fun MessageCodeBlock(block: MessageBlock) {
 }
 
 @Composable
-private fun MessageQuote(block: MessageBlock) {
+private fun MessageQuote(block: MessageBlock, textPosition: Modifier, reportText: (TextLayoutResult) -> Unit) {
     val copy = rememberConversationCopy()
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
         Box(Modifier.fillMaxHeight().width(3.dp).background(Ink.border, RoundedCornerShape(2.dp)))
-        Text(replyInline(block.text), Modifier.padding(start = 12.dp).weight(1f),
-            color = Ink.muted, style = MaterialTheme.typography.bodyMedium)
+        Text(replyInline(block.text), Modifier.padding(start = 12.dp).weight(1f).then(textPosition),
+            color = Ink.muted, style = MaterialTheme.typography.bodyMedium, onTextLayout = reportText)
         DisableSelection {
             CodexIconAction(onClick = { copy(block.text, CopyContentFormat.Literal) },
                 modifier = Modifier.size(48.dp).testTag("message-quote-copy")) {
@@ -347,21 +375,48 @@ private fun MessageQuote(block: MessageBlock) {
     }
 }
 
+private class TableInteraction {
+    var columnPage by mutableIntStateOf(0)
+    var selecting by mutableStateOf(false)
+    var first by mutableStateOf<Pair<Int, Int>?>(null)
+    var last by mutableStateOf<Pair<Int, Int>?>(null)
+}
+
+private class TableInteractionOwner {
+    var previous: MessageBlock? = null
+    var interaction = TableInteraction()
+}
+
 @Composable
-private fun MessageTable(block: MessageBlock) {
+private fun rememberTableInteraction(block: MessageBlock): TableInteraction {
+    val owner = remember { TableInteractionOwner() }
+    val previous = owner.previous
+    val state = remember(block) {
+        // Pure append preserves cell coordinates; other edits invalidate the
+        // selection rather than allowing a different rectangle to be copied.
+        if (!owner.interaction.selecting && owner.interaction.columnPage == 0) owner.interaction
+        else if (previous != null && previous.rows.size <= block.rows.size &&
+            previous.rows.indices.all { previous.rows[it] == block.rows[it] })
+            owner.interaction else TableInteraction()
+    }
+    SideEffect { owner.previous = block; owner.interaction = state }
+    return state
+}
+
+@Composable
+private fun MessageTable(block: MessageBlock, measured: ReplyContentReading.Node?, interaction: TableInteraction) {
     val rows = block.rows
-    val count = checkNotNull(LocalPreparedReplyBlock.current).tableColumns
+    val prepared = checkNotNull(LocalPreparedReplyBlock.current)
+    val count = prepared.tableColumns
     if (count == 0) return
-    var columnPage by remember(block) { mutableIntStateOf(0) }
+    val columnPage = interaction.columnPage.coerceIn(0, (count - 1) / 12)
     val firstColumn = columnPage * 12
     val endColumn = minOf(count, firstColumn + 12)
     val visibleColumns = endColumn - firstColumn
     val copy = rememberConversationCopy()
-    var selecting by remember(block) { mutableStateOf(false) }
-    var first by remember(block) { mutableStateOf<Pair<Int, Int>?>(null) }
-    var last by remember(block) { mutableStateOf<Pair<Int, Int>?>(null) }
-    val start = first
-    val end = last
+    val selecting = interaction.selecting
+    val start = interaction.first
+    val end = interaction.last
     fun selected(row: Int, column: Int): Boolean {
         val a = start ?: return false
         val b = end ?: a
@@ -378,7 +433,7 @@ private fun MessageTable(block: MessageBlock) {
                 Text(if (!selecting) "表格" else if (start == null) "选择起始单元格" else if (end == null)
                     "选择结束单元格" else "已选单元格", Modifier.weight(1f),
                     color = Ink.muted, style = MaterialTheme.typography.labelMedium)
-                CodexTextAction(onClick = { selecting = !selecting; first = null; last = null },
+                CodexTextAction(onClick = { interaction.selecting = !selecting; interaction.first = null; interaction.last = null },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("message-table-select")) {
                     Text(if (selecting) "取消" else "选取")
                 }
@@ -397,24 +452,32 @@ private fun MessageTable(block: MessageBlock) {
             }
             if (count > 12) DisableSelection {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CodexTextAction(onClick = { columnPage-- }, enabled = columnPage > 0,
+                    CodexTextAction(onClick = { interaction.columnPage = columnPage - 1 }, enabled = columnPage > 0,
                         modifier = Modifier.testTag("message-table-previous-columns")) { Text("上一组列") }
                     Text("${firstColumn + 1}–$endColumn / $count", Modifier.weight(1f), color = Ink.muted,
                         style = MaterialTheme.typography.labelSmall)
-                    CodexTextAction(onClick = { columnPage++ }, enabled = endColumn < count,
+                    CodexTextAction(onClick = { interaction.columnPage = columnPage + 1 }, enabled = endColumn < count,
                         modifier = Modifier.testTag("message-table-next-columns")) { Text("下一组列") }
                 }
             }
             HorizontalDivider(color = Ink.border)
             val renderRow: @Composable (Int, List<String>) -> Unit = { index, row ->
-                    Row(Modifier.background(if (index == 0) Ink.recessed else Ink.canvas)) {
+                    val rowPosition = if (rows.size <= 24 && measured != null)
+                        Modifier.onGloballyPositioned { measured.rowPosition(index, it) } else Modifier
+                    Row(Modifier.background(if (index == 0) Ink.recessed else Ink.canvas).then(rowPosition)) {
                         for (column in firstColumn until endColumn) {
+                            val isSelected = selecting && selected(index, column)
                             val cell = Modifier.width(cellWidth).then(if (selecting)
-                                Modifier.background(if (selected(index, column)) Ink.border else
+                                Modifier.background(if (isSelected) Ink.copper.copy(alpha = .09f) else
                                     if (index == 0) Ink.recessed else Ink.canvas)
-                                    .clickable {
-                                        if (first == null || last != null) { first = index to column; last = null }
-                                        else last = index to column
+                                    .then(if (isSelected) Modifier.border(1.dp, Ink.copper) else Modifier)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { this.selected = isSelected }
+                                    .clickable(role = androidx.compose.ui.semantics.Role.Button,
+                                        onClickLabel = "选择第 ${index + 1} 行第 ${column + 1} 列") {
+                                        if (interaction.first == null || interaction.last != null) {
+                                            interaction.first = index to column; interaction.last = null
+                                        } else interaction.last = index to column
                                     }.testTag("message-table-cell-$index-$column")
                                 else Modifier).padding(10.dp)
                             val value = row.getOrElse(column) { "" }
@@ -442,7 +505,10 @@ private fun MessageTable(block: MessageBlock) {
                 // A fixed cross-axis width preserves the same column alignment across all lazy rows.
                 Column(Modifier.horizontalScroll(horizontal).width(cellWidth * visibleColumns)) {
                     renderRow(0, rows.first())
-                    LazyColumn(Modifier.fillMaxWidth().height(360.dp).testTag("message-table-virtual")) {
+                    val reader = rememberNestedReplyReader(measured, rows.size - 1,
+                        { PreparedReplyBlock.tail(rows[it + 1].joinToString(" | ")) },
+                        { prepared.readingTableOffsets[it + 1] }, false)
+                    LazyColumn(Modifier.fillMaxWidth().height(CodexViewportPolicy.nestedReaderHeight(rememberCodexViewport().height.value).dp).testTag("message-table-virtual"), state = reader.state) {
                         items(rows.size - 1, key = { it + 1 }) { index ->
                             renderRow(index + 1, rows[index + 1])
                         }

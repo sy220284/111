@@ -31,6 +31,19 @@ object NavigationPolicy {
     }.fold(emptyList()) { history, route ->
         if (history.lastOrNull() == route) history else history + route
     }
+    /** One pending transaction. A page selection supersedes any previous sheet;
+     * a contextual sheet may follow the pending page after selecting a thread. */
+    internal data class Pending(val page: String? = null, val sheet: String? = null) {
+        val empty: Boolean get() = page == null && sheet == null
+        fun withPage(route: String) = Pending(page = route)
+        fun withSheet(route: String) = copy(sheet = route)
+    }
+
+    /** A queued drawer destination is not a visited page. Only commit an
+     * actual destination, deduplicate consecutive entries and retain the existing bound. */
+    internal fun commitPageHistory(history: List<String>, destination: String): List<String> =
+        if (history.lastOrNull() == destination) history else (history + destination).takeLast(18)
+
     // 设置归属只用于设置项高亮；任务工具与工作区页面有独立归属。
     fun isSettingsChild(id: String) = id in settingsRoutes
     // 所有二级全屏页面保留返回按钮，返回实际来路而非误认为设置页。
@@ -65,7 +78,7 @@ object NavigationPolicy {
         SettingsSpot("appearance", "compact", "紧凑布局", listOf("界面密度", "紧凑模式", "减少间距")),
         SettingsSpot("appearance", "shadow", "柔和阴影", listOf("阴影效果", "材质效果")),
         SettingsSpot("appearance", "motion", "减少动效", listOf("关闭动画", "减少动画", "动效开关")),
-        SettingsSpot("appearance", "theme", "界面配色", listOf("主题", "深色", "浅色", "夜间", "配色")),
+        SettingsSpot("appearance", "theme", "界面配色", listOf("主题", "深色", "浅色", "夜间", "配色", "跟随系统", "自动切换")),
         SettingsSpot("plugins", "discover", "发现和安装插件", listOf("插件市场", "发现插件", "安装插件", "扩展商店")),
         SettingsSpot("environments", "remote", "连接其他设备", listOf("远程主机", "远程执行", "远程执行服务", "外部设备")),
         SettingsSpot("providers", "custom", "配置模型服务商", listOf("API Key", "Base URL", "接口地址", "自定义服务商", "密钥变量")),

@@ -40,6 +40,7 @@ internal class TimelineDisplayRows(private val spans: List<Span>) : AbstractList
         val index = starts[row] + page
         return index.takeIf { get(it).key == key }
     }
+    fun replyPages(key: String): List<ReplyRenderPage>? = logical[key]?.let { spans[it].pages }
     fun headingPosition(key: String, heading: Int): Int? {
         val index = logical[key] ?: return null
         val pages = spans[index].pages

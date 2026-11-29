@@ -1,6 +1,8 @@
 package io.github.sy220284.codexandroid
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.requiredWidth
@@ -24,12 +26,35 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
 /** 实际模拟器验证：详情不挤动列表、可关闭，上下文菜单能完成所选动作。 */
 class CodexInteractionComponentsInstrumentedTest {
     @org.junit.Before fun prepareAuditTheme() = applyAuditTheme()
+
+    @Test fun readingAnchorSaveRestorePreservesContentAndNestedPositionWithoutPreparedReply() {
+        val restore = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
+        val values = listOf(PreparedReplyBlock.tail("前文"), PreparedReplyBlock.tail("阅读行"), PreparedReplyBlock.tail("后文"))
+        val token = ReplyContentAnchorPolicy.token(values.size, values::get, 1, 2, true)
+        val saved = ReplyContentReading.Anchor("native-reply", token, 19f, 8f,
+            nested = ReplyContentReading.NestedPosition(token, 5, 42), prepared = values[1],
+            viewportOriginY = 71f)
+        var actual: ReplyContentReading.Anchor? = null
+        restore.setContent {
+            var value by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = ReplyContentReading.anchorSaver) {
+                mutableStateOf<ReplyContentReading.Anchor?>(null)
+            }
+            val observed = value
+            SideEffect { actual = observed }
+            TextButton(onClick = { value = saved }) { Text("保存阅读位置") }
+        }
+        rule.onNodeWithText("保存阅读位置").performClick()
+        rule.runOnIdle { assertEquals(saved, actual) }
+        restore.emulateSavedInstanceStateRestore()
+        rule.runOnIdle { assertEquals(saved.copy(prepared = null), actual) }
+    }
 
     @Test fun singleQuestionKeyboardDoneAppliesOnlyAValidReply() {
         var applied = "原值"
@@ -68,6 +93,82 @@ class CodexInteractionComponentsInstrumentedTest {
     }
 
     @get:Rule val rule = createComposeRule()
+
+    @Test fun richGraphAndChartExposeFullLabelsAndSelection() {
+        val longLabel = "检查当前项目中所有接口契约、权限配置、异常恢复和跨页面状态一致性".repeat(3)
+        rule.setContent {
+            CodexTheme {
+                Column(Modifier.width(320.dp).verticalScroll(rememberScrollState())) {
+                    ReplyBranchGraph(listOf(listOf(longLabel, "完成后", "继续")), "flowchart LR")
+                    ReplyDataChart(MessageBlock("bar", "", rows = listOf(listOf("通过", "8"), listOf("待检查", "2"))))
+                }
+            }
+        }
+        val node = rule.onNodeWithTag("reply-graph-node-" + longLabel)
+        node.assertIsDisplayed().assertIsNotSelected()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        rule.onNodeWithText(longLabel, useUnmergedTree = true).performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { action -> action(layouts) }
+        assertTrue("完整节点文字不能被裁切", layouts.isNotEmpty() && layouts.all { !it.hasVisualOverflow })
+        node.performClick().assertIsSelected()
+        node.performClick().assertIsNotSelected()
+        val value = rule.onNodeWithTag("reply-chart-value-0")
+        value.performScrollTo().assertIsDisplayed().assertIsNotSelected().performClick().assertIsSelected()
+        value.performClick().assertIsNotSelected()
+    }
+
+    @Test fun modelPickerInitiallyLocatesTheSelectedModelWithoutChangingIt() {
+        val rows = (0 until 30).map { ComposerCatalogModel("p", "m$it", "Model $it") }
+        var changes = 0
+        rule.setContent {
+            CodexTheme {
+                Column(Modifier.width(280.dp)) {
+                    ComposerFlatModelPicker(rows, rows.last().key, listOf("", "high"), "high",
+                        canSelect = { true }, effortEnabled = true, reading = false, problem = null,
+                        onReload = {}, onSelect = { changes++ }, onEffort = { changes++ })
+                }
+            }
+        }
+        val selected = rule.onNodeWithTag("composer-model-" + rows.last().key)
+        rule.waitUntil(5000) { rule.onAllNodesWithTag("composer-model-" + rows.last().key).fetchSemanticsNodes().isNotEmpty() }
+        selected.assertIsDisplayed().assertIsSelected()
+        rule.onNodeWithTag("composer-effort-value").assertTextEquals("高")
+        rule.runOnIdle { assertEquals(0, changes) }
+    }
+
+    @Test fun flatModelPickerScrollsIndependentlyAndCommitsActualEffort() {
+        val rows = (0 until 24).map { ComposerCatalogModel("provider-" + it % 2, "m$it", "Model $it") }
+        var selection by mutableStateOf(rows.first().key)
+        var effort by mutableStateOf("")
+        var commits = 0
+        rule.setContent {
+            CodexTheme {
+                Column(Modifier.width(320.dp)) {
+                    CodexTextAction(onClick = {}) { Text("切换模型") }
+                    ComposerFlatModelPicker(rows, selection, if (selection == rows.last().key)
+                        listOf("", "high") else listOf("", "low", "medium", "high"), effort,
+                        canSelect = { true }, effortEnabled = true, reading = false, problem = null,
+                        onReload = {}, onSelect = { selection = it.key; effort = "" },
+                        onEffort = { effort = it; commits++ })
+                }
+            }
+        }
+        val footer = rule.onNodeWithTag("composer-effort").assertIsDisplayed()
+        val initialBounds = footer.fetchSemanticsNode().boundsInRoot
+        val list = rule.onNodeWithTag("composer-model-list")
+        list.performScrollToIndex(rows.lastIndex)
+        footer.assertIsDisplayed()
+        assertEquals(initialBounds, footer.fetchSemanticsNode().boundsInRoot)
+        rule.onNodeWithTag("composer-model-" + rows.last().key).assertIsDisplayed().performClick()
+        rule.onNodeWithTag("composer-model-" + rows.last().key).assertIsSelected()
+        rule.onNodeWithTag("composer-effort-slider")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(1f) }
+        rule.runOnIdle { assertEquals("high", effort); assertEquals(1, commits) }
+        rule.onNodeWithTag("composer-effort-value").assertTextEquals("高")
+        rule.onNodeWithText("服务商", substring = false).assertDoesNotExist()
+        rule.onNodeWithText("使用默认模型", substring = false).assertDoesNotExist()
+    }
+
 
     @Test fun expandedWindowLimitsContentWidthWithoutNarrowingPhoneLayout() {
         var phoneWidth = 0
@@ -626,7 +727,7 @@ class CodexInteractionComponentsInstrumentedTest {
         val artwork = listOf(R.drawable.ic_empty_thread, R.drawable.ic_empty_content,
             R.drawable.ic_empty_no_results, R.drawable.ic_empty_request_failed,
             R.drawable.ic_empty_diff, R.drawable.ic_empty_approval, R.drawable.ic_empty_connection)
-        val originalDark = UiPreferences.darkMode.value
+        val originalDark = UiPreferences.themeMode.value
         try {
             rule.setContent {
                 CodexTheme {
@@ -649,7 +750,7 @@ class CodexInteractionComponentsInstrumentedTest {
                 }
             }
             for (dark in listOf(false, true)) {
-                rule.runOnIdle { UiPreferences.setDarkMode(dark) }
+                rule.runOnIdle { UiPreferences.setThemeMode(if (dark) UiThemeMode.Dark else UiThemeMode.Light) }
                 CodexGlyph.entries.chunked(8).forEachIndexed { row, glyphs ->
                     rule.onNodeWithTag("asset-test-list").performScrollToIndex(row)
                     glyphs.forEach { glyph ->
@@ -663,7 +764,7 @@ class CodexInteractionComponentsInstrumentedTest {
                 }
             }
         } finally {
-            rule.runOnIdle { UiPreferences.setDarkMode(originalDark) }
+            rule.runOnIdle { UiPreferences.setThemeMode(originalDark) }
         }
     }
 
@@ -1054,6 +1155,7 @@ class CodexInteractionComponentsInstrumentedTest {
         val last = ReaderTextIndex.chunks(sample).lastIndex
         rule.onNodeWithTag("full-text-reader-list").performScrollToIndex(last)
         rule.onNodeWithTag("full-text-range-end-$last").performClick()
+        setQueryClipboard("跨页复制前的独立旧值")
         rule.onNodeWithTag("full-text-range-copy").assertIsEnabled().performClick()
         rule.waitUntil(10_000) {
             val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
@@ -1070,12 +1172,26 @@ class CodexInteractionComponentsInstrumentedTest {
         rule.onNodeWithTag("full-text-clipboard-query").performClick()
         rule.onNodeWithText("第 1 / 2 处").assertExists()
         val list = rule.onNodeWithTag("full-text-reader-list")
-        fun scrollValue(): Float = list.fetchSemanticsNode().config[
-            androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
-        val start = scrollValue()
+        val chunk = rule.onNodeWithTag("full-text-chunk-0", useUnmergedTree = true)
+        fun hitVisible(offset: Int): Boolean {
+            if (!chunk.isDisplayed()) return false
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            chunk.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.singleOrNull() ?: return false
+            val node = chunk.fetchSemanticsNode()
+            val bounds = list.fetchSemanticsNode().boundsInRoot
+            val line = layout.getLineForOffset(offset)
+            val origin = rule.runOnIdle { node.layoutInfo.coordinates.localToRoot(androidx.compose.ui.geometry.Offset.Zero).y }
+            return origin + layout.getLineTop(line) >= bounds.top - 2f &&
+                origin + layout.getLineBottom(line) <= bounds.bottom + 2f
+        }
+        rule.waitUntil(5000L) { hitVisible(sample.indexOf("needle")) }
         rule.onNodeWithContentDescription("下一个匹配").performClick()
         rule.onNodeWithText("第 2 / 2 处").assertExists()
-        rule.waitUntil(5000L) { scrollValue() > start }
+        rule.waitUntil(5000L) { hitVisible(sample.lastIndexOf("needle")) }
+        rule.onNodeWithContentDescription("上一个匹配").performClick()
+        rule.onNodeWithText("第 1 / 2 处").assertExists()
+        rule.waitUntil(5000L) { hitVisible(sample.indexOf("needle")) }
     }
 
     private fun captureComponentEvidence(name: String) {
@@ -1227,7 +1343,8 @@ class CodexInteractionComponentsInstrumentedTest {
                     rows.forEach { row ->
                         androidx.compose.runtime.key(row.key) {
                             TimelineActivityGroup(row.group, showMessageActions = row.showActions,
-                                actionItem = row.actionItem, forceActivity = row.forceActivity, note = row.note, liveProcess = row.liveProcess)
+                                actionItem = row.actionItem, forceActivity = row.forceActivity, note = row.note, liveProcess = row.liveProcess,
+                                partialCopy = row.partialCopy, liveVisibleIds = row.liveVisibleIds)
                         }
                     }
                 }
@@ -1236,13 +1353,18 @@ class CodexInteractionComponentsInstrumentedTest {
         rule.onNodeWithText("第一部分").assertExists()
         rule.onNodeWithTag("chat-commentary").assertExists()
         rule.onNodeWithTag("message-copy-partial-ui").assertDoesNotExist()
+        rule.onNodeWithTag("partial-reply-copy").assertIsDisplayed()
         rule.runOnIdle { events.value = events.value + final; running.value = false }
+        rule.onNodeWithTag("partial-reply-copy").assertDoesNotExist()
         rule.onNodeWithTag("message-copy-final-ui").assertExists()
         rule.onNodeWithTag("message-copy-partial-ui").assertDoesNotExist()
         rule.onNodeWithTag("chat-commentary").assertDoesNotExist()
         rule.onNodeWithTag("timeline-header-final-ui").performClick()
         rule.onNodeWithText("全文阅读").performClick()
         rule.onNodeWithTag("full-text-reader").assertExists()
+        setQueryClipboard("第一部分")
+        rule.onNodeWithTag("full-text-clipboard-query").performClick()
+        rule.onNodeWithText("第 1 / 1 处").assertExists()
         setQueryClipboard("第二部分")
         rule.onNodeWithTag("full-text-clipboard-query").performClick()
         rule.onNodeWithText("第 1 / 1 处").assertExists()
@@ -1257,6 +1379,7 @@ class CodexInteractionComponentsInstrumentedTest {
                 TimelineStepCard(TimelineItem("copy-ui", "agentMessage", source, "completed", turnId = "turn"))
             }
         }
+        setQueryClipboard("富文本复制前的独立旧值")
         rule.onNodeWithTag("message-copy-copy-ui").performClick()
         rule.waitUntil(5000) {
             rule.runOnIdle {
@@ -1269,6 +1392,24 @@ class CodexInteractionComponentsInstrumentedTest {
         rule.onNodeWithTag("message-actions-copy-ui").assertExists()
     }
 
+    @Test fun tableSelectionSurvivesAppendAndClearsAfterSelectedContentChanges() {
+        var source by mutableStateOf("| A | B |\n| --- | --- |\n| 原文 | 保留 |")
+        rule.setContent { CodexTheme { NativeMessageMarkdown(source) } }
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("message-table-select").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("message-table-select").performClick()
+        rule.onNodeWithTag("message-table-cell-1-1").performClick()
+        rule.onNodeWithTag("message-table-cell-1-1").performClick()
+        rule.onNodeWithText("已选单元格").assertIsDisplayed()
+        rule.runOnIdle { source += "\n| 新增 | 新值 |" }
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("message-table-cell-2-1").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("已选单元格").assertIsDisplayed()
+        rule.onNodeWithTag("message-table-copy").assertIsEnabled()
+        rule.runOnIdle { source = source.replace("保留", "更新") }
+        rule.waitUntil(10_000) { rule.onAllNodesWithText("更新", substring = false).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("message-table-cell-1-1").assertDoesNotExist()
+        rule.onNodeWithText("选取", substring = false).assertIsDisplayed()
+    }
+
     @Test fun tableCopyRangeKeepsOnlySelectedCells() {
         lateinit var context: android.content.Context
         rule.setContent {
@@ -1279,12 +1420,13 @@ class CodexInteractionComponentsInstrumentedTest {
         rule.onNodeWithTag("message-table-select").performClick()
         rule.onNodeWithTag("message-table-cell-1-1").performClick()
         rule.onNodeWithTag("message-table-cell-1-1").performClick()
-        rule.onNodeWithTag("message-table-copy").performClick()
+        setQueryClipboard("表格复制前的独立旧值")
+        rule.onNodeWithTag("message-table-copy").assertIsEnabled().performClick()
         rule.waitUntil(5000) {
             rule.runOnIdle {
                 val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
                 val value = clip?.getItemAt(0)?.text?.toString().orEmpty()
-                value.contains("保留") && !value.contains("排除") && !value.contains(" A ")
+                value == "|  |\n| --- |\n| 保留 |"
             }
         }
     }

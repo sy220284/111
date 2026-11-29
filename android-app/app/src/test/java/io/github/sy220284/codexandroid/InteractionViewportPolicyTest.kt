@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InteractionViewportPolicyTest {
+    @Test fun longReturnUsesDirectPositionWithoutTraversingHistory() {
+        with(TimelineViewportPolicy) {
+            assertTrue(animateReturn(30, 6, 32))
+            assertTrue(animateReturn(30, 6, 36))
+            assertFalse(animateReturn(30, 6, 37))
+            assertFalse(animateReturn(30, 6, 100000))
+            assertFalse(animateReturn(-1, 0, 0))
+            assertFalse(animateReturn(32, 6, 32))
+            assertTrue(ReadingViewportPolicy.Mode.Following.followsTail)
+            assertTrue(ReadingViewportPolicy.Mode.Returning.followsTail)
+            assertFalse(ReadingViewportPolicy.Mode.Reading.followsTail)
+            assertFalse(ReadingViewportPolicy.Mode.Heading.followsTail)
+        }
+    }
+
     @Test fun olderPageEntryDoesNotOffsetLatestMessageIncorrectly() {
         assertEquals(-1, TimelineViewportPolicy.latestIndex(0, true))
         assertEquals(2, TimelineViewportPolicy.latestIndex(3, false))
@@ -23,15 +38,15 @@ class InteractionViewportPolicyTest {
 
     @Test fun initialTailFollowWaitsForMeasurementAndConfirmsActualEnd() {
         with(TimelineViewportPolicy) {
-            assertEquals(TimelineViewportPolicy.FollowAction.Await, followAction(32, 0, 0, -1, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.RequestTarget, followAction(32, 33, 640, -1, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.AlignTail, followAction(32, 33, 640, 180, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.AtEnd, followAction(32, 33, 640, 180, false))
+            assertEquals(ReadingViewportPolicy.FollowAction.Await, followAction(32, 0, 0, -1, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.RequestTarget, followAction(32, 33, 640, -1, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.AlignTail, followAction(32, 33, 640, 180, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.AtEnd, followAction(32, 33, 640, 180, false))
             // A later update can extend the same tail or add rows. Follow remains pending.
-            assertEquals(TimelineViewportPolicy.FollowAction.AlignTail, followAction(32, 33, 640, 260, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.Await, followAction(33, 33, 640, -1, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.RequestTarget, followAction(33, 34, 640, -1, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.AtEnd, followAction(33, 34, 640, 140, false))
+            assertEquals(ReadingViewportPolicy.FollowAction.AlignTail, followAction(32, 33, 640, 260, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.Await, followAction(33, 33, 640, -1, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.RequestTarget, followAction(33, 34, 640, -1, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.AtEnd, followAction(33, 34, 640, 140, false))
         }
     }
 

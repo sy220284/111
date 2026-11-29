@@ -12,10 +12,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,7 +49,6 @@ internal fun ConversationComposer(
     compactControls: Boolean = false,
     modelLabel: String = "",
     modeLabel: String = "default",
-    effortLabel: String = "",
     optionsEnabled: Boolean = true,
     modelOptionsEnabled: Boolean = optionsEnabled,
     onModel: () -> Unit = {},
@@ -63,16 +66,16 @@ internal fun ConversationComposer(
     addMenu: (@Composable () -> Unit)? = null,
     modelMenu: (@Composable () -> Unit)? = null,
     modeMenu: (@Composable () -> Unit)? = null,
-    taskMenu: (@Composable () -> Unit)? = null,
-    providerLabel: String = ""
+    taskMenu: (@Composable () -> Unit)? = null
 ) {
     val reduceMotion by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var expandedEditor by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
+    val inputLines = CodexViewportPolicy.composerInputLines(inputFocused, draft.isNotEmpty())
     val outline by animateColorAsState(
-        targetValue = if (inputFocused) Ink.parchment.copy(alpha = .36f) else Ink.controlBorder,
+        targetValue = if (inputFocused) Ink.copper else Ink.controlBorder,
         animationSpec = tween(CodexMotion.duration(CodexMotion.selection, reduceMotion)),
         label = "composer-outline")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -104,61 +107,27 @@ internal fun ConversationComposer(
             vertical = if (compactControls) 3.dp else 5.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
             attachmentContent?.invoke()
-            Row(Modifier.fillMaxWidth().padding(start = 9.dp, end = 5.dp, top = 5.dp),
-                verticalAlignment = Alignment.Top) {
-            BasicTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                modifier = Modifier.weight(1f)
-                    .onFocusChanged { inputFocused = it.isFocused }
-                    .heightIn(min = 48.dp)
-                    .testTag("composer-input")
-                    .semantics { contentDescription = "输入任务指令" },
-                minLines = 1,
-                maxLines = if (compactControls) 2 else 6,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.parchment),
-                cursorBrush = SolidColor(Ink.copper),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                decorationBox = { inner ->
-                    Box(Modifier.fillMaxWidth()) {
-                        if (draft.isEmpty()) {
-                            Text(
-                                if (running) "补充当前任务要求…"
-                                else "让 Codex 完成任务…",
-                                color = Ink.muted,
-                                style = MaterialTheme.typography.bodyLarge
-                            )
-                        }
-                        inner()
-                    }
+            val showStop = stopping || running
+            val guideVisible = running && hasInput && !stopping
+            val voiceVisible = CodexViewportPolicy.composerVoiceVisible(onVoice != null, draft.isEmpty(), hasInput, running, stopping, sending)
+            val textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.parchment)
+            val textMeasurer = rememberTextMeasurer(cacheSize = 0)
+            val fontScale = codexEffectiveFontScale()
+            // Measure against the editor without the expand action. Measuring the
+            // reflowed result instead could repeatedly add and remove that action.
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val baseActions = 2 + (if (voiceVisible) 1 else 0) + (if (guideVisible) 1 else 0)
+                val editorWidth = with(LocalDensity.current) {
+                    val available = maxWidth.roundToPx()
+                    if (CodexViewportPolicy.composerInline(maxWidth.value, baseActions, fontScale))
+                        (available - baseActions * CodexViewportPolicy.actionTarget.dp.roundToPx()).coerceAtLeast(1)
+                    else available.coerceAtLeast(1)
                 }
-            )
-            if (draft.length > 100 || draft.count { it == '\n' } >= 2) {
-                CodexIconAction(onClick = { expandedEditor = true }, modifier = Modifier.size(48.dp).testTag("composer-expand")) {
-                    CodexIcon(CodexGlyph.OpenInFull, "展开编辑指令")
+                val showExpand = remember(draft, editorWidth, textStyle, textMeasurer) {
+                    draft.isNotEmpty() && textMeasurer.measure(draft, style = textStyle, maxLines = 2,
+                        constraints = Constraints(maxWidth = editorWidth)).hasVisualOverflow
                 }
-            }
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth().testTag("composer-primary-actions")) {
-                val showStop = stopping || running
-                val guideVisible = running && hasInput && !stopping
-                val separateModel = CodexViewportPolicy.composerModelOwnRow(maxWidth.value,
-                    codexEffectiveFontScale(), 2 + (if (onVoice != null) 1 else 0) + (if (guideVisible) 1 else 0))
-                Column(Modifier.fillMaxWidth()) {
-                    if (separateModel) {
-                        Box(Modifier.fillMaxWidth().testTag("composer-model-own-row")) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                                ConversationControlBar(modelLabel, effortLabel, modelOptionsEnabled, onModel,
-                                    providerLabel, expanded = true)
-                            }
-                            modelMenu?.invoke()
-                        }
-                    }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp)
-            ) {
+                ComposerPrimaryLayout(Modifier.fillMaxWidth().testTag("composer-primary-actions")) {
                 Box {
                     CodexIconAction(onClick = onAddContent, enabled = !imageImporting,
                         modifier = Modifier.size(48.dp).testTag("composer-plus")) {
@@ -166,14 +135,39 @@ internal fun ConversationComposer(
                     }
                     addMenu?.invoke()
                 }
-                if (separateModel) Spacer(Modifier.weight(1f))
-                else Box(Modifier.weight(1f)) {
-                    Row(Modifier.fillMaxWidth()) {
-                        ConversationControlBar(modelLabel, effortLabel, modelOptionsEnabled, onModel, providerLabel)
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    modifier = Modifier
+                        .onFocusChanged { inputFocused = it.isFocused }
+                        .heightIn(min = 48.dp)
+                        .testTag("composer-input")
+                        .semantics { contentDescription = "输入任务指令" },
+                    minLines = inputLines,
+                    maxLines = 2,
+                    textStyle = textStyle,
+                    cursorBrush = SolidColor(Ink.copper),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    if (running) "补充当前任务要求…"
+                                    else "让 Codex 完成任务…",
+                                    color = Ink.muted,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                            }
+                            inner()
+                        }
                     }
-                    modelMenu?.invoke()
+                )
+                if (showExpand) {
+                    CodexIconAction(onClick = { expandedEditor = true }, modifier = Modifier.size(48.dp).testTag("composer-expand")) {
+                        CodexIcon(CodexGlyph.OpenInFull, "展开编辑指令")
+                    }
                 }
-                if (onVoice != null) {
+                if (voiceVisible && onVoice != null) {
                     CodexIconAction(onClick = onVoice, enabled = voiceEnabled && !sending && !stopping,
                         modifier = Modifier.size(48.dp).testTag("composer-voice")) {
                         CodexIcon(CodexGlyph.Microphone, "语音输入", modifier = Modifier.size(22.dp), tint = Ink.muted)
@@ -187,7 +181,11 @@ internal fun ConversationComposer(
                             .explainDisabled(!canSend || sending, sendBlockReason.ifBlank { "正在提交指令" })
                             .semantics { contentDescription = if (sending) "正在提交指令" else "引导当前任务" }) {
                         if (sending) CodexActivityIndicator(Modifier.size(21.dp), strokeWidth = 2.dp, color = Ink.muted)
-                        else CodexIcon(CodexGlyph.ArrowUpward, null, modifier = Modifier.size(22.dp), tint = Ink.parchment)
+                        else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CodexIcon(CodexGlyph.ArrowUpward, null, modifier = Modifier.size(16.dp), tint = Ink.parchment)
+                            Text("引导", style = MaterialTheme.typography.labelSmall,
+                                color = if (canSend) Ink.parchment else Ink.muted, maxLines = 1)
+                        }
                     }
                 }
                 val waiting = if (showStop) stopping else sending
@@ -235,15 +233,21 @@ internal fun ConversationComposer(
                         }
                     }
                 }
-            }
                 }
             }
         }
     }
-        // Secondary context stays outside the native-style input card.
-        Row(Modifier.fillMaxWidth().testTag("composer-context-footer"),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { permissionContent?.invoke() }
+        // Keep the four configuration nodes independent of the editor and
+        // preserve their reading order even when the viewport needs two rows.
+        ComposerContextFooter(permissionContent != null,
+            Modifier.fillMaxWidth().testTag("composer-context-footer")) {
+            if (permissionContent != null) Box {
+                permissionContent()
+            }
+            Box {
+                ConversationControlBar(modelLabel, modelOptionsEnabled, onModel, nextTurn = running)
+                modelMenu?.invoke()
+            }
             Box {
                 ConversationModeControl(modeLabel, optionsEnabled, onMode)
                 modeMenu?.invoke()
@@ -260,5 +264,46 @@ internal fun ConversationComposer(
         footer = { CodexPrimaryButton(onClick = { expandedEditor = false }, modifier = Modifier.fillMaxWidth()) { Text("完成") } }) {
         CodexInputField(draft, onDraftChange, modifier = Modifier.fillMaxWidth().testTag("composer-expanded-input"),
             minLines = 5, maxLines = 18, label = { Text("任务指令") })
+    }
+}
+
+/** Measure one stable editor node; reflow actions without replacing its IME session. */
+@Composable
+private fun ComposerPrimaryLayout(modifier: Modifier, content: @Composable () -> Unit) {
+    val fontScale = codexEffectiveFontScale()
+    Layout(content = content, modifier = modifier) { children, constraints ->
+        val width = constraints.maxWidth
+        val target = CodexViewportPolicy.actionTarget.dp.roundToPx().coerceAtLeast(1)
+        val actionCount = children.size - 1
+        val inline = CodexViewportPolicy.composerInline(width.toDp().value, actionCount, fontScale)
+            && width > actionCount * target
+        val columns = (width / target).coerceAtLeast(1)
+        val actionWidth = minOf(target, width)
+        val editorWidth = if (inline) width - actionCount * target else width
+        val editor = children[1].measure(Constraints.fixedWidth(editorWidth))
+        val actions = children.filterIndexed { index, _ -> index != 1 }
+            .map { it.measure(Constraints.fixed(actionWidth, target)) }
+        val rowHeight = maxOf(target, editor.height)
+        val actionRows = (actions.size + columns - 1) / columns
+        val height = if (inline) rowHeight else editor.height + actionRows * target
+        layout(width, height.coerceIn(constraints.minHeight, constraints.maxHeight)) {
+            if (inline) {
+                actions.first().placeRelative(0, (rowHeight - target) / 2)
+                editor.placeRelative(target, (rowHeight - editor.height) / 2)
+                actions.drop(1).forEachIndexed { index, action ->
+                    action.placeRelative(target + editorWidth + index * target, (rowHeight - target) / 2)
+                }
+            } else {
+                editor.placeRelative(0, 0)
+                actions.forEachIndexed { index, action ->
+                    val row = index / columns
+                    val inRow = index % columns
+                    val count = minOf(columns, actions.size - row * columns)
+                    val x = if (count == 1) width - actionWidth else
+                        (width - actionWidth) * inRow / (count - 1)
+                    action.placeRelative(x, editor.height + row * target)
+                }
+            }
+        }
     }
 }

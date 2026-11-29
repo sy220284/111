@@ -30,6 +30,8 @@ internal fun CodexFloatingMenu(
     onDismiss: () -> Unit,
     description: String = "",
     wide: Boolean = false,
+    scrollContent: Boolean = true,
+    headerAction: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val density = LocalDensity.current
@@ -37,7 +39,7 @@ internal fun CodexFloatingMenu(
     val viewport = rememberCodexViewport()
     val budget = CodexViewportPolicy.menu(viewport.width.value, viewport.height.value,
         if (ime > 0.dp) LocalCodexProtectedTop.current.value else 0f,
-        if (wide) 320f else 264f)
+        if (wide) CodexViewportPolicy.wideFloatingMenuWidth else CodexViewportPolicy.floatingMenuWidth)
     val topClearance = budget.top.dp
     val height = budget.height.dp
     // A simple menu must not steal the existing text field's IME connection.
@@ -46,13 +48,21 @@ internal fun CodexFloatingMenu(
     val menuWidth = budget.width.dp
     CodexPopupMenu(
         expanded = true, onDismissRequest = onDismiss, floating = true, focusable = focusable, topClearance = topClearance,
+        scrollContent = scrollContent,
         modifier = Modifier.width(menuWidth)
             .heightIn(max = height).testTag("codex-floating-menu")
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-            Text(title, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                .testTag("codex-floating-title").semantics { heading() },
-                style = MaterialTheme.typography.titleMedium, color = Ink.parchment)
+            if (headerAction == null) {
+                Text(title, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("codex-floating-title").semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium, color = Ink.parchment)
+            } else Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(title, modifier = Modifier.weight(1f).testTag("codex-floating-title").semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium, color = Ink.parchment)
+                headerAction()
+            }
             if (description.isNotBlank()) Text(description,
                 modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
                 style = MaterialTheme.typography.bodySmall, color = Ink.muted)
@@ -71,17 +81,18 @@ internal fun CodexFloatingMenuRow(
     icon: CodexGlyph? = null,
     selected: Boolean? = null,
     enabled: Boolean = true,
-    destructive: Boolean = false
+    destructive: Boolean = false,
+    selectedColor: androidx.compose.ui.graphics.Color = Ink.copper
 ) {
     val tone = when {
         !enabled -> Ink.muted
         destructive -> Ink.red
-        selected == true -> Ink.copper
+        selected == true -> selectedColor
         else -> Ink.parchment
     }
     val reduced by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
     val selectionColor by animateColorAsState(
-        if (selected == true) Ink.copper.copy(alpha = .09f) else androidx.compose.ui.graphics.Color.Transparent,
+        if (selected == true) selectedColor.copy(alpha = .09f) else androidx.compose.ui.graphics.Color.Transparent,
         tween(CodexMotion.duration(CodexMotion.selection, reduced)), label = "menu-selection")
     val row = modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
         .background(selectionColor)

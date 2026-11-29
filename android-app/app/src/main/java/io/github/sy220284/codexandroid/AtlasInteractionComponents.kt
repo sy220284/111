@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.background
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -95,11 +96,7 @@ fun AtlasStatusSelector(
                     val chosen = selected == option.key
                     Surface(
                         modifier = Modifier.weight(1f)
-                            .selectable(
-                                selected = chosen, enabled = enabled,
-                                role = Role.RadioButton,
-                                onClick = { onSelect(option.key) }
-                            ),
+                            .codexSelectable(chosen, enabled) { onSelect(option.key) },
                         color = if (chosen) Ink.panel else Ink.canvas,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(
@@ -140,10 +137,13 @@ fun AtlasStatusSelector(
 fun AtlasSequenceBadge(
     position: Int,
     total: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    announce: Boolean = true
 ) {
     Surface(
-        modifier = modifier.size(34.dp).semantics { contentDescription = "第$position 项，共 $total 项" },
+        modifier = modifier.size(34.dp).clearAndSetSemantics {
+            if (announce) contentDescription = "第$position 项，共 $total 项"
+        },
         shape = CircleShape,
         color = if (position == 1) Ink.jade else Ink.canvas,
         border = BorderStroke(1.dp, if (position == 1) Ink.jade else Ink.border)

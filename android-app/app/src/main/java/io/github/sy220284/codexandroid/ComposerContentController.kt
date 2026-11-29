@@ -22,6 +22,17 @@ internal class ComposerContentController(private val vm: CodexViewModel) {
     private val mediaAdapter: MediaAnalysisAdapter = NativeMediaAnalysisAdapter(vm)
     internal val mediaAnalysis = MediaAnalysisController(vm, mediaAdapter)
     internal val liveScreenAnalysis = LiveScreenAnalysisController(vm, mediaAdapter)
+    /** A single page-owned restore request; both controllers retain their own receipt leases. */
+    suspend fun restoreAnalysis(scope: ComposerAnalysisReadScope) {
+        fun owns() = vm.catalogWarmup.accountRevision.value == scope.account &&
+            vm.bridge.connectedSession.value == scope.session && vm.modelId.value == scope.selection &&
+            !vm.running.value && vm.bridge.status.value == EngineStatus.Connected &&
+            vm.composerOwner(vm.activeThread.value) == scope.owner
+        if (!owns()) return
+        mediaAnalysis.restore(scope.owner, scope.model)
+        if (owns()) liveScreenAnalysis.restore(scope.owner, scope.model)
+    }
+
     private data class Target(val thread: String?, val workspace: String)
     private var pendingDocument: Target? = null
     private var cameraFile: File? = null

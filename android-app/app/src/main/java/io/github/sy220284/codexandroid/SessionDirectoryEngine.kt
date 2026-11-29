@@ -1,6 +1,7 @@
 package io.github.sy220284.codexandroid
 
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
@@ -82,6 +83,27 @@ internal object SessionDirectoryEngine {
             }
         }
     }
+}
+
+/** Normal directory preparation has no UI rows, animations or transient controls.
+ * The exact scope prevents reuse across a different account, device or filter. */
+internal data class NormalSessionDirectory(
+    val scope: SessionDirectoryScope,
+    val presentation: State<Result<SessionDirectoryPresentation>?>
+)
+
+@Composable
+internal fun collectNormalSessionDirectory(vm: CodexViewModel, publishDirectory: Boolean): NormalSessionDirectory {
+    val data by vm.data.collectEntries("sidebarThreads")
+    val session by vm.bridge.connectedSession.collectAsStateWithLifecycle()
+    val account by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
+    val versions by vm.answerVersions.state.collectAsStateWithLifecycle()
+    val pins by vm.sessions.pins.collectAsStateWithLifecycle()
+    val workspace by vm.activeWorkspace.collectAsStateWithLifecycle()
+    val remote by vm.conversationState.collectProjection { it.remote }
+    val scope = SessionDirectoryScope(session, account, null, false, false, "", false, workspace, remote)
+    val input = SessionDirectoryInput(scope, data["sidebarThreads"], null, versions, null, pins)
+    return NormalSessionDirectory(scope, collectSessionDirectory(vm, input, publishDirectory))
 }
 
 @Composable

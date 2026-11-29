@@ -4,6 +4,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NavigationPolicyTest {
+    @Test fun pendingDrawerNavigationHasOneTransactionAndLatestIntentWins() {
+        val empty = NavigationPolicy.Pending()
+        assertTrue(empty.empty)
+        val page = empty.withPage("chat")
+        val contextual = page.withSheet("goals")
+        assertEquals("chat", contextual.page)
+        assertEquals("goals", contextual.sheet)
+        val newer = contextual.withPage("settings")
+        assertEquals("settings", newer.page)
+        assertNull(newer.sheet)
+        assertEquals("status", empty.withSheet("status").sheet)
+        assertTrue(NavigationPolicy.Pending().empty)
+    }
+
+    @Test fun onlyCommittedDestinationsExtendPageHistory() {
+        val original = listOf("chat")
+        val visited = NavigationPolicy.commitPageHistory(original, "settings")
+        assertEquals(listOf("chat", "settings"), visited)
+        assertSame(visited, NavigationPolicy.commitPageHistory(visited, "settings"))
+        assertEquals(listOf("chat", "settings", "models"),
+            NavigationPolicy.commitPageHistory(visited, "models"))
+        val long = List(18) { "route-$it" }
+        assertEquals(long.drop(1) + "next", NavigationPolicy.commitPageHistory(long, "next"))
+    }
+
     @Test fun coldStartRouteIsSingleTaskHome() {
         assertEquals("chat", NavigationPolicy.startRoute)
         assertTrue(NavigationPolicy.isCommon(NavigationPolicy.startRoute))

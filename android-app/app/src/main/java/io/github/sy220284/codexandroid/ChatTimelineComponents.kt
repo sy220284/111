@@ -17,6 +17,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,19 +47,26 @@ internal fun TimelineActivityGroup(
             firstLongPage = firstPage && !lastPage)
         return
     }
-    val active = group.any { it.active() }
-    val failed = group.count { it.failed() }
+    val active = remember(group) { group.any { it.active() } }
+    val failed = remember(group) { group.count { it.failed() } }
     var expandedOverride by rememberSaveable(group.first().id, liveProcess) { mutableStateOf<Boolean?>(null) }
     val expanded = expandedOverride ?: (liveProcess && (liveVisibleIds == null || liveVisibleIds.isNotEmpty()))
     var visibleCount by rememberSaveable(group.first().id) { mutableIntStateOf(20) }
-    val displayed = if (liveProcess && expandedOverride != true && liveVisibleIds != null)
-        group.filter { it.id in liveVisibleIds } else group.take(visibleCount)
-    val summary = group.groupingBy { if (ProgressiveReplyProjection.commentary(it)) "过程回复" else PresentationPolicy.timelineKind(it.kind) }.eachCount()
-        .entries.joinToString(" · ") { (kind, count) -> if (count == 1) kind else "$kind $count 项" }
+    val displayed = remember(group, liveProcess, expandedOverride, liveVisibleIds, visibleCount) {
+        if (liveProcess && expandedOverride != true && liveVisibleIds != null)
+            group.filter { it.id in liveVisibleIds } else group.take(visibleCount)
+    }
+    val summary = remember(group) {
+        group.groupingBy { if (ProgressiveReplyProjection.commentary(it)) "过程回复" else PresentationPolicy.timelineKind(it.kind) }.eachCount()
+            .entries.joinToString(" · ") { (kind, count) -> if (count == 1) kind else "$kind $count 项" }
+    }
     Column(Modifier.fillMaxWidth().testTag("chat-activity-group")
         .padding(vertical = 2.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .clickable { expandedOverride = !expanded }.padding(horizontal = 4.dp, vertical = 6.dp),
+            .clickable(role = Role.Button, onClickLabel = if (expanded) "收起活动" else "展开活动") {
+                expandedOverride = !expanded
+            }.semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (active && failed == 0) CodexActivityIndicator(Modifier.size(18.dp), color = Ink.coral, strokeWidth = 2.dp)
             else CodexIcon(if (failed > 0) CodexGlyph.TaskError else CodexGlyph.AutoAwesome,
@@ -70,7 +79,7 @@ internal fun TimelineActivityGroup(
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             CodexIcon(if (expanded) CodexGlyph.ExpandMore else CodexGlyph.ChevronRight,
-                if (expanded) "收起活动" else "展开活动", tint = Ink.muted)
+                null, tint = Ink.muted)
         }
         note?.let { Text(it, Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
             color = Ink.muted, style = MaterialTheme.typography.labelSmall) }
@@ -188,7 +197,9 @@ internal fun TimelineStepCard(
             Column(Modifier.fillMaxWidth().testTag("chat-execution-step")) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .testTag("timeline-header-" + item.id)
-                    .clickable { if (detail) evidenceOpen = true else readerOpen = true }
+                    .clickable(role = Role.Button, onClickLabel = if (detail) "查看执行依据" else "阅读全文") {
+                        if (detail) evidenceOpen = true else readerOpen = true
+                    }
                     .padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CodexIcon(icon, null, tint = tone, modifier = Modifier.size(18.dp))

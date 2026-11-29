@@ -28,6 +28,7 @@ enum class CodexGlyph(@DrawableRes val resId: Int) {
     Terminal(R.drawable.ic_ui_terminal),
     Thread(R.drawable.ic_ui_thread),
     Flag(R.drawable.ic_ui_flag),
+    Pin(R.drawable.ic_ui_pin),
     ViewList(R.drawable.ic_ui_view_list),
     Code(R.drawable.ic_ui_code),
     FactCheck(R.drawable.ic_ui_fact_check),

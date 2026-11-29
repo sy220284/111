@@ -587,6 +587,7 @@ jobs:
           sparse-checkout: |
             tools/build
             android-app/tools
+            android-app/app/src/androidTest/java
           persist-credentials: false
       - name: 安装固定 CI 工具
         run: python3 tools/build/platform_toolchain.py host "$RUNNER_TEMP/111-platform" python

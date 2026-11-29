@@ -6,6 +6,7 @@ import org.json.JSONArray
 import android.view.inputmethod.InputMethodManager
 import android.view.KeyEvent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -513,6 +514,21 @@ class UiNavigationInstrumentedTest {
         rule.onNodeWithTag("settings-search").assertDoesNotExist()
     }
 
+    @Test fun repeatedDrawerNavigationReturnsToChatAndDisposesClosedSurface() {
+        repeat(4) {
+            rule.onNodeWithContentDescription("打开侧边导航").performClick()
+            rule.onNodeWithTag("sidebar-thread-list").assertExists()
+            rule.onNodeWithTag("nav-settings").performClick()
+            rule.onNodeWithTag("work-route-settings").assertIsDisplayed()
+            rule.onNodeWithTag("settings-engine-overview").assertExists()
+            rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
+            pressSystemBack()
+            rule.onNodeWithTag("work-route-chat").assertIsDisplayed()
+            rule.onNodeWithTag("conversation-composer").assertIsDisplayed()
+            rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
+        }
+    }
+
     @Test fun sidebarKeepsChatAndWorkbenchAsOneNavigationPath() {
         rule.onNodeWithTag("conversation-composer").assertIsDisplayed()
         rule.onNodeWithTag("conversation-top-title").assertDoesNotExist()
@@ -560,7 +576,11 @@ class UiNavigationInstrumentedTest {
 
     @Test fun chatKeyboardKeepsComposerActionsAccessible() {
         rule.onNodeWithTag("conversation-composer").assertIsDisplayed()
+        val idleHeight = rule.onNodeWithTag("composer-input").fetchSemanticsNode().boundsInRoot.height
         rule.onNodeWithTag("composer-input").performClick()
+        rule.waitForIdle()
+        val editingHeight = rule.onNodeWithTag("composer-input").fetchSemanticsNode().boundsInRoot.height
+        assertTrue("聚焦后输入框应从一行展开为两行", editingHeight > idleHeight)
         val multiline = (1..6).joinToString("\n") { "验证键盘展开后的操作入口 $it" }
         rule.onNodeWithTag("composer-input").performTextInput(multiline)
         rule.onNodeWithTag("composer-input").assertTextContains(multiline)
@@ -592,7 +612,20 @@ class UiNavigationInstrumentedTest {
         // 模式由真实内核恢复，可能是「执行」或「先计划」；校验实际可交互的按钮。
         rule.onNodeWithTag("conversation-mode-control").assertIsDisplayed()
         rule.onNode(hasTestTag("conversation-mode-control") and hasAnyAncestor(hasTestTag("composer-context-footer"))).assertExists()
-        rule.onNode(hasTestTag("conversation-model-control") and hasAnyAncestor(hasTestTag("composer-primary-actions"))).assertExists()
+        rule.onNode(hasTestTag("conversation-model-control") and hasAnyAncestor(hasTestTag("composer-context-footer"))).assertExists()
+        rule.onNode(hasTestTag("conversation-model-control") and hasAnyAncestor(hasTestTag("conversation-composer"))).assertDoesNotExist()
+        val controls = listOf("composer-permission-control", "conversation-model-control",
+            "conversation-mode-control", "composer-task-options").map {
+            rule.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot
+        }
+        assertTrue("底部控件必须按从左到右、从上到下顺序排列", controls.zipWithNext().all { (left, right) ->
+            left.bottom <= right.top + 1f || (left.right <= right.left + 1f &&
+                kotlin.math.abs(left.center.y - right.center.y) <= 1f)
+        })
+        controls.forEach { bounds ->
+            assertTrue("底部配置必须保留完整触区", bounds.width + 2f >= with(rule.density) { 48.dp.toPx() } &&
+                bounds.height + 2f >= with(rule.density) { 48.dp.toPx() })
+        }
         rule.onNode(hasTestTag("composer-task-options") and hasAnyAncestor(hasTestTag("conversation-composer"))).assertDoesNotExist()
         rule.onNodeWithContentDescription("查看内核运行诊断").assertDoesNotExist()
         rule.onNodeWithContentDescription("添加内容").assertIsDisplayed()
@@ -630,6 +663,10 @@ class UiNavigationInstrumentedTest {
         rule.onNodeWithTag("codex-floating-menu").assertIsDisplayed()
         rule.onNodeWithTag("composer-effort").assertExists()
         rule.onNodeWithTag("codex-floating-title").assertTextEquals("切换模型")
+        rule.onNodeWithTag("composer-model-list").assertExists()
+        rule.onNodeWithText("服务商", substring = false).assertDoesNotExist()
+        rule.onNodeWithText("使用默认模型", substring = false).assertDoesNotExist()
+        rule.onNodeWithText("完成", substring = false).assertIsDisplayed()
         capture("model-sheet-android.png") { rule.onNodeWithTag("composer-effort").assertIsDisplayed() }
         pressSystemBack()
         rule.onNodeWithTag("codex-floating-menu").assertDoesNotExist()
@@ -1120,14 +1157,74 @@ class UiNavigationInstrumentedTest {
         }
     }
 
+    @Test fun finalReplyDuringReturnAnimationStaysVisible() {
+        val vm = (rule.activity.application as CodexApplication).session
+        val originalMotion = UiPreferences.reducedMotion.value
+        val history = (0 until 32).map { i ->
+            TimelineItem("motion-regression-$i", "agentMessage", "动画历史 $i", "completed", turnId = "motion-$i")
+        }
+        val tail = TimelineEventReducer.reduce("item/started", JSONObject().put("turnId", "motion-live")
+            .put("item", JSONObject().put("id", "motion-regression-tail").put("type", "agentMessage")
+                .put("text", "动画流式正文").put("phase", "final_answer")), emptyList()).single()
+        try {
+            rule.runOnUiThread {
+                UiPreferences.setReducedMotion(false)
+                vm.activeTurn.value = "motion-live"; vm.running.value = true
+                vm.timeline.value = history + tail
+            }
+            rule.waitUntil(10_000L) { rule.onNodeWithText("动画流式正文").isDisplayed() }
+            val viewport = rule.onNodeWithTag("conversation-timeline", useUnmergedTree = true)
+            rule.waitForIdle()
+            fun position(): Float = viewport.fetchSemanticsNode().config[
+                androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+            val endPosition = position()
+            // Start one viewport from the actual tail. The previous index 12
+            // exercised the far-jump branch, so it never tested return animation.
+            viewport.performTouchInput { swipeDown(startY = centerY - height * .25f,
+                endY = centerY + height * .35f, durationMillis = 500) }
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            // Verify actual movement before the return reaches the end. A
+            // direct jump or a command that has not started cannot satisfy this.
+            rule.waitForIdle()
+            val start = position()
+            assertTrue("触控后未离开末尾", start < endPosition)
+            rule.mainClock.autoAdvance = false
+            rule.onNodeWithTag("timeline-return-latest").performClick()
+            var moving = false
+            repeat(10) {
+                if (!moving) {
+                    rule.mainClock.advanceTimeByFrame()
+                    moving = position().let { it > start && it < endPosition }
+                }
+            }
+            assertTrue("未实际进入返回动画中间帧", moving)
+            rule.runOnUiThread {
+                vm.timeline.value = TimelineEventReducer.reduce("item/completed", JSONObject().put("turnId", "motion-live")
+                    .put("item", JSONObject().put("id", "motion-regression-tail").put("type", "agentMessage")
+                        .put("text", "动画期间最终成果").put("phase", "final_answer")), vm.timeline.value)
+                vm.timeline.value = TimelineEventReducer.reduce("turn/completed", JSONObject().put("turn",
+                    JSONObject().put("id", "motion-live").put("status", "completed")), vm.timeline.value)
+                vm.running.value = false; vm.activeTurn.value = null
+            }
+            rule.mainClock.autoAdvance = true
+            rule.waitUntil(15_000L) { rule.onNodeWithText("动画期间最终成果").isDisplayed() }
+            rule.onNodeWithText("动画期间最终成果").assertIsDisplayed()
+        } finally {
+            rule.mainClock.autoAdvance = true
+            rule.runOnUiThread { UiPreferences.setReducedMotion(originalMotion); vm.timeline.value = emptyList(); vm.running.value = false; vm.activeTurn.value = null }
+        }
+    }
+
     @Test fun progressiveLongReplyKeepsReadingAnchorAndReturnsToTail() {
         val vm = (rule.activity.application as CodexApplication).session
         val history = (0 until 36).map { i ->
             TimelineItem("scroll-history-$i", "agentMessage", "历史阅读锚点 $i", "completed", turnId = "scroll-turn-$i")
         }
-        val tail = TimelineItem("scroll-tail", "agentMessage", "当前阶段成果", "inProgress", turnId = "scroll-live")
+        val tail = TimelineEventReducer.reduce("item/started", JSONObject().put("turnId", "scroll-live")
+            .put("item", JSONObject().put("id", "scroll-tail").put("type", "agentMessage")
+                .put("text", "当前阶段成果\n\n").put("phase", "final_answer")), emptyList()).single()
         try {
-            rule.runOnUiThread { vm.timeline.value = history + tail }
+            rule.runOnUiThread { vm.activeTurn.value = "scroll-live"; vm.running.value = true; vm.timeline.value = history + tail }
             // Presentation preparation runs outside Compose's idle clock. Wait
             // for its real tail, then address the LazyColumn's own scroll node.
             rule.waitUntil(10_000L) {
@@ -1148,48 +1245,212 @@ class UiNavigationInstrumentedTest {
             val reading = rule.onNodeWithText(visible)
             reading.assertIsDisplayed()
             val before = reading.fetchSemanticsNode().boundsInRoot.top
-            repeat(12) { n ->
-                rule.runOnUiThread { vm.timeline.value = history + tail.copy(text = "当前阶段成果 " + "增量内容 ".repeat(n + 1)) }
+            fun waitForPresentedTail(suffix: String) {
+                rule.waitUntil(10_000L) {
+                    viewport.fetchSemanticsNode().config[TimelinePresentedTail]?.text?.endsWith(suffix) == true
+                }
                 rule.waitForIdle()
+            }
+            repeat(12) { n ->
+                rule.runOnUiThread {
+                    vm.timeline.value = TimelineEventReducer.reduce("item/agentMessage/delta", JSONObject()
+                        .put("turnId", "scroll-live").put("itemId", "scroll-tail").put("delta", "增量内容 $n\n\n"), vm.timeline.value)
+                }
+                waitForPresentedTail("增量内容 $n\n\n")
+                reading.assertIsDisplayed()
+                assertTrue("逐次追加后历史位置偏移", kotlin.math.abs(reading.fetchSemanticsNode().boundsInRoot.top - before) <= 2f)
             }
             reading.assertIsDisplayed()
             val after = reading.fetchSemanticsNode().boundsInRoot.top
             assertTrue("连续回复期间阅读位置偏移：$before -> $after", kotlin.math.abs(before - after) <= 2f)
             rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed().performClick()
             rule.waitForIdle()
-            rule.onNodeWithText("当前阶段成果", substring = true).assertIsDisplayed()
-            rule.runOnUiThread { vm.timeline.value = history + tail.copy(text = "最终交付已收到", status = "completed") }
-            rule.waitForIdle()
+            rule.waitUntil(10_000L) { rule.onNodeWithText("增量内容 11").isDisplayed() }
+            rule.runOnUiThread {
+                vm.timeline.value = TimelineEventReducer.reduce("item/completed", JSONObject().put("turnId", "scroll-live")
+                    .put("item", JSONObject().put("id", "scroll-tail").put("type", "agentMessage")
+                        .put("text", "最终交付已收到").put("phase", "final_answer")), vm.timeline.value)
+                vm.timeline.value = TimelineEventReducer.reduce("turn/completed", JSONObject().put("turn",
+                    JSONObject().put("id", "scroll-live").put("status", "completed")), vm.timeline.value)
+                vm.running.value = false
+                vm.activeTurn.value = null
+            }
+            rule.waitUntil(10_000L) { rule.onNodeWithText("最终交付已收到").isDisplayed() }
             rule.onNodeWithText("最终交付已收到").assertIsDisplayed()
             // Completing a progressive turn must keep the coordinate origin of the fragment being read.
             val partial = TimelineItem("anchor-partial", "agentMessage", "第一阶段长内容\n\n".repeat(120),
                 "completed", turnId = "anchor-turn", phase = "partial_answer")
-            val final = TimelineItem("anchor-final", "agentMessage",
-                (0 until 80).joinToString("\n\n") { "第二阶段阅读位置 $it" }, "inProgress",
-                turnId = "anchor-turn", phase = "final_answer")
-            rule.runOnUiThread { vm.timeline.value = listOf(partial, final) }
+            fun liveFragment(text: String) = TimelineEventReducer.reduce("item/started", JSONObject().put("turnId", "anchor-turn")
+                .put("item", JSONObject().put("id", "anchor-final").put("type", "agentMessage")
+                    .put("text", text).put("phase", "final_answer")), emptyList()).single()
+            val final = liveFragment((0 until 80).joinToString("\n\n") { "第二阶段阅读位置 $it" })
+            rule.runOnUiThread {
+                vm.activeTurn.value = "anchor-turn"
+                vm.running.value = true
+                vm.timeline.value = listOf(partial, final)
+            }
             rule.waitUntil(10_000L) {
                 rule.onAllNodesWithText("第二阶段阅读位置", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
             // A logical message can span several lazy pages. Find the actual
             // final fragment instead of treating logical row 1 as physical page 1.
-            viewport.performScrollToNode(hasText("第二阶段阅读位置 0"))
-            viewport.performTouchInput { swipeUp() }
+            viewport.performScrollToNode(hasText("第二阶段阅读位置 40"))
+            viewport.performTouchInput { swipeDown(startY = centerY, endY = centerY + 100f, durationMillis = 500) }
             rule.waitForIdle()
-            val fragmentLabel = (0 until 80).map { "第二阶段阅读位置 $it" }.first { label ->
-                rule.onNodeWithText(label).isDisplayed()
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            val viewportBounds = viewport.fetchSemanticsNode().boundsInRoot
+            val fragmentLabel = (0 until 79).map { "第二阶段阅读位置 $it" }.first { label ->
+                val node = rule.onNodeWithText(label)
+                node.isDisplayed() && node.fetchSemanticsNode().boundsInRoot.top >= viewportBounds.top + 1f &&
+                    rule.onNodeWithText("第二阶段阅读位置 " + (label.substringAfterLast(" ").toInt() + 1)).isDisplayed()
             }
             val fragment = rule.onNodeWithText(fragmentLabel)
             val fragmentBefore = fragment.fetchSemanticsNode().boundsInRoot.top
+            // Insert complete paragraphs ahead of the actual reading point; the
+            // original page index now describes different text. Observe a visible
+            // new marker alongside the retained anchor before measuring each revision.
+            val fragmentIndex = fragmentLabel.substringAfterLast(" ").toInt()
+            val original = final.text.split("\n\n")
+            repeat(12) { delta ->
+                rule.runOnUiThread {
+                    vm.timeline.value = TimelineEventReducer.reduce("item/agentMessage/delta", JSONObject()
+                        .put("turnId", "anchor-turn").put("itemId", "anchor-final").put("delta", "\n\n活动正文追加 $delta\n\n"), vm.timeline.value)
+                }
+                waitForPresentedTail("活动正文追加 $delta\n\n")
+                fragment.assertIsDisplayed()
+                assertTrue("阅读活动正文时追加偏移", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
+            }
+            for (revision in 1..4) {
+                // An authoritative refreshed snapshot can insert, delete or
+                // reparse blocks above the reader, including rich content.
+                val changed = original.toMutableList().apply {
+                    val added = if (revision < 4) revision * 9 else 0
+                    val removed = if (revision == 4) minOf(8, fragmentIndex) else 0
+                    repeat(removed) { removeAt(0) }
+                    addAll(0, List(added) { "新增前文 $revision-$it" })
+                    if (revision == 3) this[0] = "## 重排标题\n\n| 项目 | 状态 |\n| --- | --- |\n| 文档 | 更新 |"
+                    this[fragmentIndex + added - removed + 1] = "相邻段落已更新 $revision"
+                }.joinToString("\n\n") + (0 until 12).joinToString("") { "\n\n活动正文追加 $it" }
+                rule.runOnUiThread { vm.timeline.value = listOf(partial, liveFragment(changed)) }
+                rule.waitUntil(10_000L) {
+                    rule.onNodeWithText("相邻段落已更新 $revision").isDisplayed()
+                }
+                rule.waitForIdle()
+                fragment.assertIsDisplayed()
+                assertTrue("正文变化后阅读锚点偏移", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
+            }
+            // Dispose the actual conversation page, revise the reply offscreen,
+            // and return through the real Android navigation stack.
+            rule.onNodeWithContentDescription("打开侧边导航").performClick()
+            rule.onNodeWithTag("nav-settings").performClick()
+            rule.onNodeWithTag("work-route-settings").assertIsDisplayed()
+            val offscreenRevision = original.toMutableList().apply {
+                this[fragmentIndex + 1] = "离开页面期间相邻段落更新"
+                addAll(0, List(19) { "离开页面期间新增 $it" })
+            }.joinToString("\n\n")
+            rule.runOnUiThread { vm.timeline.value = listOf(partial, liveFragment(offscreenRevision)) }
+            pressSystemBack()
+            rule.waitUntil(10_000L) { rule.onNodeWithText("离开页面期间相邻段落更新").isDisplayed() }
+            rule.waitForIdle()
+            fragment.assertIsDisplayed()
+            assertTrue("恢复页面后正文阅读位置偏移", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
+
             rule.runOnUiThread {
                 vm.timeline.value = TimelineEventReducer.reduce("turn/completed", org.json.JSONObject().put("turn",
                     org.json.JSONObject().put("id", "anchor-turn").put("status", "completed")), vm.timeline.value)
+                vm.running.value = false
+                vm.activeTurn.value = null
+            }
+            rule.waitUntil(10_000L) {
+                rule.onNodeWithTag("reply-outline").isDisplayed()
             }
             rule.waitForIdle()
             fragment.assertIsDisplayed()
             assertTrue("回合结束改变了片段阅读位置", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
         } finally {
-            rule.runOnUiThread { vm.timeline.value = emptyList() }
+            rule.runOnUiThread { vm.timeline.value = emptyList(); vm.running.value = false; vm.activeTurn.value = null }
+        }
+    }
+
+    @Test fun nestedTableReadingSurvivesInsertedRowsAndReplyPages() {
+        val vm = (rule.activity.application as CodexApplication).session
+        fun snapshot(prefix: Int, inserted: Int, changedRow: Int?, marker: String): TimelineItem {
+            val source = buildString {
+                repeat(prefix) { append("表格前文 $it\n\n") }
+                append("| 项目 | 状态 |\n| --- | --- |\n")
+                repeat(inserted) { append("| 前置新增行 $it | 新增 |\n") }
+                repeat(80) {
+                    val status = if (it == changedRow) "更新后的可见状态" else "原状态 $it"
+                    append("| 表格阅读锚点 $it | $status |\n")
+                }
+                append("\n")
+                repeat(18) { append("表格后文 $it\n\n") }
+                append(marker)
+            }
+            return TimelineEventReducer.reduce("item/started", JSONObject().put("turnId", "table-turn")
+                .put("item", JSONObject().put("id", "table-reply").put("type", "agentMessage")
+                    .put("text", source).put("phase", "final_answer")), emptyList()).single()
+        }
+        try {
+            rule.runOnUiThread {
+                vm.activeTurn.value = "table-turn"; vm.running.value = true
+                vm.timeline.value = listOf(snapshot(10, 0, null, "表格流式初始末尾"))
+            }
+            val viewport = rule.onNodeWithTag("conversation-timeline", useUnmergedTree = true)
+            rule.waitUntil(10_000L) { rule.onNodeWithText("表格流式初始末尾").isDisplayed() }
+            // Seek using real outer touch gestures. A synthetic scrollToNode
+            // while following the tail can be immediately superseded by follow.
+            val table = rule.onNodeWithTag("message-table-virtual", useUnmergedTree = true)
+            fun tableReachable(): Boolean {
+                if (!table.isDisplayed()) return false
+                val node = table.fetchSemanticsNode()
+                return node.boundsInRoot.height >= node.size.height * .8f
+            }
+            var seekSteps = 0
+            while (!tableReachable() && seekSteps++ < 24) {
+                viewport.performTouchInput {
+                    swipe(Offset(width * .03f, height * .30f), Offset(width * .03f, height * .56f),
+                        durationMillis = 500)
+                }
+                rule.waitForIdle()
+            }
+            assertTrue("真实触控后应能读取长表格", tableReachable())
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            val tableBefore = table.fetchSemanticsNode().boundsInRoot
+            val viewportBefore = viewport.fetchSemanticsNode().boundsInRoot
+            viewport.performTouchInput {
+                val x = tableBefore.center.x - viewportBefore.left
+                swipe(Offset(x, tableBefore.top - viewportBefore.top + tableBefore.height * .8f),
+                    Offset(x, tableBefore.top - viewportBefore.top + tableBefore.height * .2f), durationMillis = 500)
+            }
+            rule.waitForIdle()
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            val bounds = table.fetchSemanticsNode().boundsInRoot
+            val row = (1 until 79).first { i ->
+                val node = rule.onNodeWithText("表格阅读锚点 $i")
+                node.isDisplayed() && node.fetchSemanticsNode().boundsInRoot.top >= bounds.top + 1f &&
+                    node.fetchSemanticsNode().boundsInRoot.bottom <= bounds.bottom - 1f &&
+                    rule.onNodeWithText("表格阅读锚点 ${i + 1}").isDisplayed()
+            }
+            assertTrue("长表格内部必须实际滚动到后续行", row > 1)
+            val anchor = rule.onNodeWithText("表格阅读锚点 $row")
+            val before = anchor.fetchSemanticsNode().boundsInRoot.top
+            val innerBefore = before - bounds.top
+            rule.runOnUiThread { vm.timeline.value = listOf(snapshot(29, 15, row + 1, "表格流式修订末尾")) }
+            rule.waitUntil(10_000L) {
+                viewport.fetchSemanticsNode().config[TimelinePresentedTail]?.text?.endsWith("表格流式修订末尾") == true &&
+                    rule.onNodeWithText("更新后的可见状态").isDisplayed()
+            }
+            rule.waitForIdle()
+            anchor.assertIsDisplayed()
+            val after = anchor.fetchSemanticsNode().boundsInRoot.top
+            val innerAfter = after - table.fetchSemanticsNode().boundsInRoot.top
+            assertTrue("长表格内部阅读行偏移：第 $row 行，$innerBefore -> $innerAfter", kotlin.math.abs(innerBefore - innerAfter) <= 2f)
+            assertTrue("长表格在外层对话中偏移：第 $row 行，$before -> $after", kotlin.math.abs(before - after) <= 2f)
+            rule.onNodeWithTag("timeline-return-latest").performClick()
+            rule.waitUntil(10_000L) { rule.onNodeWithText("表格流式修订末尾").isDisplayed() }
+        } finally {
+            rule.runOnUiThread { vm.timeline.value = emptyList(); vm.activeTurn.value = null; vm.running.value = false }
         }
     }
 
@@ -1314,6 +1575,48 @@ class UiNavigationInstrumentedTest {
             rule.onAllNodesWithTag("thread-queue-draft").fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNodeWithTag("thread-library-sheet").assertDoesNotExist()
+    }
+
+    @Test fun staleComposerSubmissionPreservesBothThreadsAndRejectsWrongTurn() {
+        val vm = (rule.activity.application as CodexApplication).session
+        try {
+            rule.runOnIdle {
+                vm.activeThread.value = "ci-submission-original"
+                vm.activeTurn.value = "ci-turn-original"
+                vm.running.value = true
+                vm.editComposerText("ci-submission-original", "原会话未提交指令")
+                vm.editComposerText("ci-submission-other", "另一会话草稿")
+                val owner = vm.composerOwner("ci-submission-original")
+                val draft = requireNotNull(vm.composerDrafts.value[owner])
+                val before = vm.composerDrafts.value
+                val loading = vm.loading.value
+                val busy = vm.steerBusy.value
+
+                vm.activeTurn.value = "ci-turn-new"
+                vm.submitComposerDraft(draft, "steer", "ci-submission-original",
+                    "ci-turn-original", true, owner)
+                assertEquals("任务状态已变化，指令仍保留，请确认发送方式后重试", vm.errors.value["steer"])
+                assertEquals(before, vm.composerDrafts.value)
+                assertEquals(loading, vm.loading.value)
+                assertEquals(busy, vm.steerBusy.value)
+
+                vm.activeThread.value = "ci-submission-other"
+                vm.submitComposerDraft(draft, "queue", "ci-submission-original",
+                    "ci-turn-new", true, owner)
+                assertEquals("任务状态已变化，指令仍保留，请确认发送方式后重试", vm.errors.value["queueWrite"])
+                assertEquals(before, vm.composerDrafts.value)
+                assertEquals(loading, vm.loading.value)
+                assertEquals(busy, vm.steerBusy.value)
+            }
+        } finally {
+            rule.runOnUiThread {
+                vm.running.value = false
+                vm.activeTurn.value = null
+                vm.activeThread.value = null
+                vm.composerDrafts.value = emptyMap()
+                vm.errors.value = vm.errors.value - "steer" - "queueWrite"
+            }
+        }
     }
 
     @Test fun queueDraftSurvivesClosingAndReopeningSheet() {
