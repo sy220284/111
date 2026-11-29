@@ -21,6 +21,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -92,7 +93,7 @@ internal fun FullTextReaderDialog(title: String, text: String,
                         CodexIcon(CodexGlyph.ArrowBack, contentDescription = "关闭全文阅读")
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text("完整内容 · ${text.length} 字符", color = Ink.muted,
                             style = MaterialTheme.typography.labelMedium)
                     }

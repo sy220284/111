@@ -237,14 +237,14 @@ internal fun ConversationComposer(
             }
         }
     }
-        // Context controls follow the input card in a single left-aligned row.
-        Row(Modifier.fillMaxWidth().testTag("composer-context-footer"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Start) {
-            if (permissionContent != null) Column(Modifier.weight(1f, fill = false).widthIn(max = 128.dp)) {
+        // Keep the four configuration nodes independent of the editor and
+        // preserve their reading order even when the viewport needs two rows.
+        ComposerContextFooter(permissionContent != null,
+            Modifier.fillMaxWidth().testTag("composer-context-footer")) {
+            if (permissionContent != null) Box {
                 permissionContent()
             }
-            Box(Modifier.weight(1.25f, fill = false).widthIn(max = 172.dp)) {
+            Box {
                 ConversationControlBar(modelLabel, modelOptionsEnabled, onModel, nextTurn = running)
                 modelMenu?.invoke()
             }

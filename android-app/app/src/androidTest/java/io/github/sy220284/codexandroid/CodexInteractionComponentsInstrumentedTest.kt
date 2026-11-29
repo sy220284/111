@@ -1,6 +1,8 @@
 package io.github.sy220284.codexandroid
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.requiredWidth
@@ -25,6 +27,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -76,13 +79,15 @@ class CodexInteractionComponentsInstrumentedTest {
         val values = listOf(PreparedReplyBlock.tail("前文"), PreparedReplyBlock.tail("阅读行"), PreparedReplyBlock.tail("后文"))
         val token = ReplyContentAnchorPolicy.token(values.size, values::get, 1, 2, true)
         val saved = ReplyContentReading.Anchor("native-reply", token, 19f, 8f,
-            nested = ReplyContentReading.NestedPosition(token, 5, 42), prepared = values[1])
+            nested = ReplyContentReading.NestedPosition(token, 5, 42), prepared = values[1],
+            viewportOriginY = 71f)
         var actual: ReplyContentReading.Anchor? = null
         restore.setContent {
             var value by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = ReplyContentReading.anchorSaver) {
                 mutableStateOf<ReplyContentReading.Anchor?>(null)
             }
-            SideEffect { actual = value }
+            val observed = value
+            SideEffect { actual = observed }
             TextButton(onClick = { value = saved }) { Text("保存阅读位置") }
         }
         rule.onNodeWithText("保存阅读位置").performClick()
@@ -128,6 +133,29 @@ class CodexInteractionComponentsInstrumentedTest {
     }
 
     @get:Rule val rule = createComposeRule()
+
+    @Test fun richGraphAndChartExposeFullLabelsAndSelection() {
+        val longLabel = "检查当前项目中所有接口契约、权限配置、异常恢复和跨页面状态一致性".repeat(3)
+        rule.setContent {
+            CodexTheme {
+                Column(Modifier.width(320.dp).verticalScroll(rememberScrollState())) {
+                    ReplyBranchGraph(listOf(listOf(longLabel, "完成后", "继续")), "flowchart LR")
+                    ReplyDataChart(MessageBlock("bar", "", rows = listOf(listOf("通过", "8"), listOf("待检查", "2"))))
+                }
+            }
+        }
+        val node = rule.onNodeWithTag("reply-graph-node-" + longLabel)
+        node.assertIsDisplayed().assertIsNotSelected()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        rule.onNodeWithText(longLabel, useUnmergedTree = true).performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { action -> action(layouts) }
+        assertTrue("完整节点文字不能被裁切", layouts.isNotEmpty() && layouts.all { !it.hasVisualOverflow })
+        node.performClick().assertIsSelected()
+        node.performClick().assertIsNotSelected()
+        val value = rule.onNodeWithTag("reply-chart-value-0")
+        value.performScrollTo().assertIsDisplayed().assertIsNotSelected().performClick().assertIsSelected()
+        value.performClick().assertIsNotSelected()
+    }
 
     @Test fun modelPickerInitiallyLocatesTheSelectedModelWithoutChangingIt() {
         val rows = (0 until 30).map { ComposerCatalogModel("p", "m$it", "Model $it") }

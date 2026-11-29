@@ -27,7 +27,8 @@ internal class ReplyContentReading {
     data class NestedPosition(val entry: ReplyContentAnchorPolicy.Token, val offset: Int, val sourceOffset: Int)
     data class Anchor(val row: String, val token: ReplyContentAnchorPolicy.Token,
         val relativeY: Float, val withinBlock: Float, val tableRow: Boolean = false,
-        val nested: NestedPosition? = null, val prepared: PreparedReplyBlock? = null)
+        val nested: NestedPosition? = null, val prepared: PreparedReplyBlock? = null,
+        val viewportOriginY: Float = 0f)
     data class Destination(val index: Int, val pageKey: String, val measurement: Float?,
         val receipt: Measurement?, val mapped: Anchor)
     internal data class RowPosition(val top: Float, val height: Int)
@@ -46,10 +47,12 @@ internal class ReplyContentReading {
         val anchorSaver = listSaver<Anchor?, Any>(
             save = { a -> if (a == null) emptyList() else
                 listOf(a.row, a.relativeY, a.withinBlock, a.tableRow, a.nested != null) + encode(a.token) +
-                    (a.nested?.let { listOf(it.offset, it.sourceOffset) + encode(it.entry) } ?: emptyList()) },
+                    (a.nested?.let { listOf(it.offset, it.sourceOffset) + encode(it.entry) } ?: emptyList()) +
+                    a.viewportOriginY },
             restore = { v -> if (v.isEmpty()) null else Anchor(v[0] as String, decode(v, 5),
                 v[1] as Float, v[2] as Float, v[3] as Boolean,
-                if (v[4] as Boolean) NestedPosition(decode(v, 18), v[16] as Int, v[17] as Int) else null) }
+                if (v[4] as Boolean) NestedPosition(decode(v, 18), v[16] as Int, v[17] as Int) else null,
+                viewportOriginY = v.last() as Float) }
         )
     }
     private data class BlockRange(val first: Int, val pages: List<ReplyRenderPage>) {
@@ -131,7 +134,7 @@ internal class ReplyContentReading {
         val inside = (viewportTop - measured.top).coerceIn(0f, measured.height.toFloat())
         return Anchor(row, ReplyContentAnchorPolicy.token(range.count, range::at, ordinal,
             nested?.sourceOffset ?: 0, false), measured.top + inside - viewportTop, inside,
-            nested = nested, prepared = measured.block)
+            nested = nested, prepared = measured.block, viewportOriginY = viewportTop)
     }
     fun captureNested(address: Address, presentation: TimelinePresentation?, nested: NestedPosition): Anchor? {
         val p = presentation ?: return null
@@ -166,7 +169,8 @@ internal class ReplyContentReading {
             val character = layout.getLineStart(line)
             val y = textTop + layout.getLineTop(line)
             return Anchor(row, ReplyContentAnchorPolicy.token(range.count, range::at, ordinal,
-                character, true, layout.layoutInput.text.text), y - viewportTop, inside, prepared = block)
+                character, true, layout.layoutInput.text.text), y - viewportTop, inside, prepared = block,
+                viewportOriginY = viewportTop)
         }
         if (block.block.kind == "table" && block.block.rows.size <= 24) {
             if (measured.rows.size < block.block.rows.size) return null
@@ -176,7 +180,7 @@ internal class ReplyContentReading {
                 val inside = (viewportTop - entry.value.top).coerceIn(0f, entry.value.height.toFloat())
                 return Anchor(row, ReplyContentAnchorPolicy.token(range.count, range::at, ordinal,
                     block.readingTableOffsets[entry.key], false), entry.value.top + inside - viewportTop,
-                    inside, tableRow = true, prepared = block)
+                    inside, tableRow = true, prepared = block, viewportOriginY = viewportTop)
             }
         }
         return blockAnchor(row, range, ordinal, measured)
@@ -253,7 +257,11 @@ internal class ReplyContentReading {
                 }
                 else -> it.top + mapped.withinBlock.coerceIn(0f, it.height.toFloat())
             }
-            origin - viewportTop - mapped.relativeY
+            // The user reads at a physical screen position. A disappearing
+            // execution banner, approval or other header can move the viewport
+            // without moving the content's reading identity.
+            origin - ReadingViewportPolicy.anchorTarget(mapped.viewportOriginY, mapped.relativeY,
+                viewportTop, viewportHeight)
         }
         return Destination(index, page.key, y, measured, mapped)
     }
@@ -274,12 +282,22 @@ internal fun rememberNestedReplyReader(node: ReplyContentReading.Node?, count: I
     val state = rememberLazyListState()
     val reader = remember(state, node) { NestedReplyReader(state) }
     val saved = node?.savedNested()
+    // Capturing a user drag's starting position must not start a restoration
+    // that races the drag's eventual reading position. New content has a new node.
+    var userOwned by remember(node) { mutableStateOf(false) }
     val currentAt by rememberUpdatedState(entryAt)
     val currentOffset by rememberUpdatedState(sourceOffset)
     fun position(): ReplyContentReading.NestedPosition? {
         if (count == 0) return null
-        val index = state.firstVisibleItemIndex.coerceIn(0, count - 1)
-        val offset = state.firstVisibleItemScrollOffset
+        val info = state.layoutInfo
+        val item = if (readLines) null else info.visibleItemsInfo.firstOrNull {
+            it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset
+        } ?: if (readLines) null else info.visibleItemsInfo.firstOrNull()
+        val index = (item?.index ?: state.firstVisibleItemIndex).coerceIn(0, count - 1)
+        // Preserve a fully readable row's signed displacement. A negative
+        // scroll offset puts that row below the inner viewport's leading edge.
+        val offset = if (item != null) info.viewportStartOffset - item.offset
+            else state.firstVisibleItemScrollOffset
         val layout = if (readLines) reader.layout(index) else null
         val line = layout?.getLineForVerticalPosition(offset.toFloat())
         val character = if (line != null && layout != null) layout.getLineStart(line) else 0
@@ -287,8 +305,8 @@ internal fun rememberNestedReplyReader(node: ReplyContentReading.Node?, count: I
         return ReplyContentReading.NestedPosition(ReplyContentAnchorPolicy.token(count, currentAt,
             index, character, line != null), within, currentOffset(index) + character)
     }
-    LaunchedEffect(node, saved, count) {
-        if (node == null || saved == null) return@LaunchedEffect
+    LaunchedEffect(node, saved, count, userOwned) {
+        if (node == null || saved == null || userOwned) return@LaunchedEffect
         snapshotFlow { state.isScrollInProgress }.first { !it }
         if (node.savedNested() != saved) return@LaunchedEffect
         val match = ReplyContentAnchorPolicy.resolve(saved.entry, count, currentAt) ?: return@LaunchedEffect
@@ -299,28 +317,31 @@ internal fun rememberNestedReplyReader(node: ReplyContentReading.Node?, count: I
             offset += layout.getLineTop(layout.getLineForOffset(
                 match.character.coerceIn(0, layout.layoutInput.text.length))).roundToInt()
         }
-        offset = offset.coerceAtLeast(0)
-        if (state.firstVisibleItemIndex != match.ordinal || state.firstVisibleItemScrollOffset != offset)
-            state.scrollToItem(match.ordinal, offset)
+        if (readLines) offset = offset.coerceAtLeast(0)
+        val aligned = if (readLines) {
+            state.firstVisibleItemIndex == match.ordinal && state.firstVisibleItemScrollOffset == offset
+        } else {
+            val info = state.layoutInfo
+            info.visibleItemsInfo.any { it.index == match.ordinal && info.viewportStartOffset - it.offset == offset }
+        }
+        if (!aligned) state.scrollToItem(match.ordinal, offset)
         if (node.savedNested() == saved) position()?.let { node.nestedReading(it, false) }
     }
     LaunchedEffect(node, reader, count) {
         if (node == null) return@LaunchedEffect
-        var owned = false
         launch {
             state.interactionSource.interactions.collect { event ->
                 if (event is DragInteraction.Start) {
-                    owned = true
+                    userOwned = true
                     position()?.let { node.nestedReading(it, true) }
                 }
             }
         }
-        snapshotFlow { state.isScrollInProgress }.collect { scrolling ->
-            if (!scrolling && owned) {
-                if (node.savedNested() != null) position()?.let { node.nestedReading(it, false) }
-                owned = false
-            }
-        }
+        // An idle transition between drag and fling is not the final reading
+        // receipt. Observe actual row/line geometry for this user-owned node
+        // and publish every distinct settled position until its content changes.
+        snapshotFlow { if (userOwned && !state.isScrollInProgress) position() else null }
+            .filterNotNull().collect { node.nestedReading(it, false) }
     }
     return reader
 }

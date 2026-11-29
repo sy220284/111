@@ -67,7 +67,8 @@ fun DiffReaderPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     }
     val clipboard = LocalClipboardManager.current
     var copied by remember(displayedDiff) { mutableStateOf(false) }
-    val visibleFiles = files.indices.toList()
+    val visibleFiles = remember(files) { files.indices.toList() }
+    val changeCounts = remember(files) { files.sumOf { it.additions } to files.sumOf { it.deletions } }
     val lineNumbers = ready.lineNumbers
     LaunchedEffect(pendingJump, expanded, visibleFiles) {
         val path = pendingJump ?: return@LaunchedEffect
@@ -82,7 +83,7 @@ fun DiffReaderPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     }
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("diff-reader-list"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
@@ -95,7 +96,7 @@ fun DiffReaderPage(vm: CodexViewModel, navigate: (String) -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text("本次改动", style = MaterialTheme.typography.titleMedium)
                         Text(if (files.isEmpty()) "尚无可读差异"
-                            else "${files.size} 个文件 · +${files.sumOf { it.additions }} / −${files.sumOf { it.deletions }}",
+                            else "${files.size} 个文件 · +${changeCounts.first} / −${changeCounts.second}",
                             color = Ink.muted, style = MaterialTheme.typography.bodySmall)
                     }
                     if (visibleFiles.isNotEmpty()) {
@@ -171,7 +172,7 @@ fun DiffReaderPage(vm: CodexViewModel, navigate: (String) -> Unit) {
         } else {
             visibleFiles.forEach { index ->
                 val file = files[index]
-                item(key = "diff-heading-${fileKeys[index]}") {
+                item(key = "diff-heading-${fileKeys[index]}", contentType = "diff-heading") {
                     WorkSection(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp), WorkSectionKind.Status) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CodexIcon(if (file.binary) CodexGlyph.Attachment
@@ -203,7 +204,8 @@ fun DiffReaderPage(vm: CodexViewModel, navigate: (String) -> Unit) {
                     }
                 }
                 if (index in expanded) {
-                    items(file.lines.size, key = { line -> "diff-line-${fileKeys[index]}-$line" }) { lineIndex ->
+                    items(file.lines.size, key = { line -> "diff-line-${fileKeys[index]}-$line" },
+                        contentType = { "diff-line" }) { lineIndex ->
                         val line = file.lines[lineIndex]
                         val tone = when {
                             line.startsWith("+") && !line.startsWith("+++") -> Ink.jade

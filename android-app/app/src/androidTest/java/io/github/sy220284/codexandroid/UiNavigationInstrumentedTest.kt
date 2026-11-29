@@ -6,6 +6,7 @@ import org.json.JSONArray
 import android.view.inputmethod.InputMethodManager
 import android.view.KeyEvent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -617,7 +618,14 @@ class UiNavigationInstrumentedTest {
             "conversation-mode-control", "composer-task-options").map {
             rule.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot
         }
-        assertTrue("底部控件必须从左至右依次排列", controls.zipWithNext().all { (left, right) -> left.right <= right.left + 1f })
+        assertTrue("底部控件必须按从左到右、从上到下顺序排列", controls.zipWithNext().all { (left, right) ->
+            left.bottom <= right.top + 1f || (left.right <= right.left + 1f &&
+                kotlin.math.abs(left.center.y - right.center.y) <= 1f)
+        })
+        controls.forEach { bounds ->
+            assertTrue("底部配置必须保留完整触区", bounds.width + 2f >= with(rule.density) { 48.dp.toPx() } &&
+                bounds.height + 2f >= with(rule.density) { 48.dp.toPx() })
+        }
         rule.onNode(hasTestTag("composer-task-options") and hasAnyAncestor(hasTestTag("conversation-composer"))).assertDoesNotExist()
         rule.onNodeWithContentDescription("查看内核运行诊断").assertDoesNotExist()
         rule.onNodeWithContentDescription("添加内容").assertIsDisplayed()
@@ -711,7 +719,13 @@ class UiNavigationInstrumentedTest {
         rule.onNodeWithTag("diff-reader-review").performScrollTo().assertIsDisplayed().assertTextContains("代码审查")
         rule.onNodeWithTag("diff-reader-copy").performScrollTo().assertIsDisplayed().assertTextContains("复制全部差异")
         rule.onNodeWithText("src/main.kt").assertExists()
-        captureRoute("diff", "diff-reader-android.png")
+        rule.onNodeWithTag("diff-reader-list").performScrollToIndex(0)
+        capture("diff-reader-android.png") {
+            rule.onNodeWithTag("work-route-diff", useUnmergedTree = true).assertIsDisplayed()
+            rule.onNodeWithTag("diff-reader-list").assertIsDisplayed()
+            rule.onNodeWithText("本次改动").assertIsDisplayed()
+            rule.onNodeWithTag("conversation-composer").assertDoesNotExist()
+        }
     }
 
     @Test fun projectTerminalAndFilesReturnToConversation() {
@@ -809,7 +823,11 @@ class UiNavigationInstrumentedTest {
         rule.onNodeWithTag("update-check").assertIsDisplayed()
         rule.onNodeWithTag("codex-detail-sheet").assertDoesNotExist()
         capture("settings-update-sheet-android.png") { rule.onNodeWithTag("update-check").assertIsDisplayed() }
-        captureRoute("settings", "settings-hub-android.png")
+        rule.onNodeWithTag("settings-list").performScrollToIndex(0)
+        capture("settings-hub-android.png") {
+            rule.onNodeWithTag("work-route-settings", useUnmergedTree = true).assertIsDisplayed()
+            rule.onNodeWithTag("settings-overview").assertIsDisplayed()
+        }
         rule.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("settings-route-appearance"))
         rule.onNodeWithTag("settings-route-appearance").performClick()
         rule.onNodeWithTag("screen-title").assertTextEquals("外观与显示")
@@ -1390,10 +1408,30 @@ class UiNavigationInstrumentedTest {
             }
             val viewport = rule.onNodeWithTag("conversation-timeline", useUnmergedTree = true)
             rule.waitUntil(10_000L) { rule.onNodeWithText("表格流式初始末尾").isDisplayed() }
-            viewport.performScrollToNode(hasTestTag("message-table-virtual"))
+            // Seek using real outer touch gestures. A synthetic scrollToNode
+            // while following the tail can be immediately superseded by follow.
             val table = rule.onNodeWithTag("message-table-virtual", useUnmergedTree = true)
-            table.assertIsDisplayed().performTouchInput {
-                swipeUp(startY = height * .8f, endY = height * .2f, durationMillis = 500)
+            fun tableReachable(): Boolean {
+                if (!table.isDisplayed()) return false
+                val node = table.fetchSemanticsNode()
+                return node.boundsInRoot.height >= node.size.height * .8f
+            }
+            var seekSteps = 0
+            while (!tableReachable() && seekSteps++ < 24) {
+                viewport.performTouchInput {
+                    swipe(Offset(width * .03f, height * .30f), Offset(width * .03f, height * .56f),
+                        durationMillis = 500)
+                }
+                rule.waitForIdle()
+            }
+            assertTrue("真实触控后应能读取长表格", tableReachable())
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            val tableBefore = table.fetchSemanticsNode().boundsInRoot
+            val viewportBefore = viewport.fetchSemanticsNode().boundsInRoot
+            viewport.performTouchInput {
+                val x = tableBefore.center.x - viewportBefore.left
+                swipe(Offset(x, tableBefore.top - viewportBefore.top + tableBefore.height * .8f),
+                    Offset(x, tableBefore.top - viewportBefore.top + tableBefore.height * .2f), durationMillis = 500)
             }
             rule.waitForIdle()
             rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
@@ -1404,6 +1442,7 @@ class UiNavigationInstrumentedTest {
                     node.fetchSemanticsNode().boundsInRoot.bottom <= bounds.bottom - 1f &&
                     rule.onNodeWithText("表格阅读锚点 ${i + 1}").isDisplayed()
             }
+            assertTrue("长表格内部必须实际滚动到后续行", row > 1)
             val anchor = rule.onNodeWithText("表格阅读锚点 $row")
             val before = anchor.fetchSemanticsNode().boundsInRoot.top
             val innerBefore = before - bounds.top
@@ -1416,8 +1455,8 @@ class UiNavigationInstrumentedTest {
             anchor.assertIsDisplayed()
             val after = anchor.fetchSemanticsNode().boundsInRoot.top
             val innerAfter = after - table.fetchSemanticsNode().boundsInRoot.top
-            assertTrue("长表格内部阅读行偏移", kotlin.math.abs(innerBefore - innerAfter) <= 2f)
-            assertTrue("长表格在外层对话中偏移", kotlin.math.abs(before - after) <= 2f)
+            assertTrue("长表格内部阅读行偏移：第 $row 行，$innerBefore -> $innerAfter", kotlin.math.abs(innerBefore - innerAfter) <= 2f)
+            assertTrue("长表格在外层对话中偏移：第 $row 行，$before -> $after", kotlin.math.abs(before - after) <= 2f)
             rule.onNodeWithTag("timeline-return-latest").performClick()
             rule.waitUntil(10_000L) { rule.onNodeWithText("表格流式修订末尾").isDisplayed() }
         } finally {

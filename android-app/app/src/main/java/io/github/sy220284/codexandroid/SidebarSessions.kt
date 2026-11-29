@@ -17,6 +17,11 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -305,7 +310,7 @@ internal fun SidebarSessions(
         val read = receipts[id]
         CodexActionDialog(title = SessionListPolicy.title(row), onDismiss = { menu = null },
             actions = buildList {
-                add(CodexSheetAction(if (answerVersions.root(id) in pins) "取消置顶" else "置顶会话", CodexGlyph.ArrowUpward,
+                add(CodexSheetAction(if (answerVersions.root(id) in pins) "取消置顶" else "置顶会话", CodexGlyph.Pin,
                     onClick = { vm.sessions.togglePin(answerVersions.root(id)) }, testTag = "session-pin"))
                 if (read != null) add(CodexSheetAction(
                     if (SessionListPolicy.unread(read)) "标记为已读" else "标记为未读",
@@ -430,21 +435,31 @@ internal fun SidebarSessionRow(
     val id = SessionListPolicy.id(item)
     val actual = SessionListPolicy.activity(item, activity, running, pendingApprovals)
     val reduced by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
-    val color by animateColorAsState(if (active || checked) Ink.elevated else Ink.canvas,
+    val color by animateColorAsState(
+        if (active && !selecting) Ink.copper.copy(alpha = .09f).compositeOver(Ink.canvas)
+        else if (checked) Ink.elevated else Ink.canvas,
         tween(CodexMotion.duration(CodexMotion.selection, reduced)), label = "session-selection")
+    val marker by animateColorAsState(
+        if (active && !selecting) Ink.copper else Ink.copper.copy(alpha = 0f),
+        tween(CodexMotion.duration(CodexMotion.selection, reduced)), label = "session-current-marker")
     Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .testTag("sidebar-thread-" + id).semantics { selected = active || checked }
         .combinedClickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button,
             onClickLabel = "打开会话", onClick = onClick, onLongClick = onLongPress,
             onLongClickLabel = "管理会话"), shape = RoundedCornerShape(10.dp), color = color) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        Row(Modifier.drawBehind {
+            val markerHeight = (size.height - 16.dp.toPx()).coerceAtLeast(0f)
+            drawRoundRect(marker, topLeft = Offset(2.dp.toPx(), (size.height - markerHeight) / 2),
+                size = Size(3.dp.toPx(), markerHeight), cornerRadius = CornerRadius(1.5.dp.toPx()))
+        }.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (selecting) CodexCheckBox(checked = checked, enabled = enabled, onCheckedChange = { onClick() })
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(sessionMatchText(SessionListPolicy.title(item), query),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = if (active || unread) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = if (codexEffectiveFontScale() > 1.3f) 2 else 1, overflow = TextOverflow.Ellipsis)
+                    maxLines = if (active || unread || query.isNotBlank() || codexEffectiveFontScale() > 1.3f) 2 else 1,
+                    overflow = TextOverflow.Ellipsis)
                 val stateLabel = when (actual) {
                     ThreadActivity.WaitingApproval -> if (pendingApprovals > 0) "等待确认 ${pendingApprovals} 项" else "等待审批"
                     ThreadActivity.WaitingAnswer -> "等待回答"
@@ -468,7 +483,7 @@ internal fun SidebarSessionRow(
                         maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (pinned) CodexIcon(CodexGlyph.ArrowUpward, "已置顶", Modifier.size(15.dp), Ink.muted)
+            if (pinned) CodexIcon(CodexGlyph.Pin, "已置顶", Modifier.size(16.dp), Ink.muted)
             if (unread) CodexIcon(CodexGlyph.RadioButtonChecked, "未读", Modifier.size(12.dp), Ink.coral)
             if (onStop != null) CodexIconAction(onClick = onStop, enabled = stopEnabled,
                 modifier = Modifier.size(48.dp).testTag("sidebar-task-stop-" + id)) {

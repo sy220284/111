@@ -35,7 +35,7 @@ internal fun ComposerPermissionControl(vm: CodexViewModel, enabled: Boolean,
     }
     Box {
         CodexTextAction(onClick = onOpen,
-            modifier = Modifier.testTag("composer-permission-control"),
+            modifier = Modifier.fillMaxWidth().testTag("composer-permission-control"),
             contentPadding = PaddingValues(horizontal = 2.dp)) {
             CodexIcon(CodexGlyph.Security, null, Modifier.size(16.dp),
                 tint = if (selected == ":danger-full-access") Ink.red else Ink.muted)
@@ -46,8 +46,9 @@ internal fun ComposerPermissionControl(vm: CodexViewModel, enabled: Boolean,
                 reading -> "读取权限中"
                 selected != null -> PresentationPolicy.permissionProfile(selected)
                 else -> "选择权限"
-            }, modifier = Modifier.weight(1f, fill = false), maxLines = 1,
+            }, modifier = Modifier.weight(1f, fill = false), maxLines = 2,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                color = if (selected == ":danger-full-access") Ink.red else Ink.parchment,
                 style = MaterialTheme.typography.labelMedium)
             CodexIcon(CodexGlyph.ExpandMore, null, Modifier.size(14.dp))
         }

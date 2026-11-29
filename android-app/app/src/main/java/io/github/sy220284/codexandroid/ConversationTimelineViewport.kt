@@ -70,6 +70,7 @@ internal fun ConversationTimelineViewport(
     var anchorOffset by rememberSaveable(thread) { mutableIntStateOf(0) }
     var restoreAnchor by remember(thread) { mutableStateOf(!followTail && anchorKey != null) }
     val contentReading = remember(thread) { ReplyContentReading() }
+    var pendingNestedClaim by remember(contentReading) { mutableStateOf<ReplyContentReading.Address?>(null) }
     var contentAnchor by rememberSaveable(thread, stateSaver = ReplyContentReading.anchorSaver) {
         mutableStateOf<ReplyContentReading.Anchor?>(null)
     }
@@ -109,27 +110,33 @@ internal fun ConversationTimelineViewport(
     val currentReducedMotion by rememberUpdatedState(reducedMotion)
     val readNested: (ReplyContentReading.Address, ReplyContentReading.NestedPosition, Boolean) -> Unit = remember(contentReading) {
         { address, position, claim ->
+            // A genuine inner drag owns reading intent immediately, even if the
+            // current text/table measurement has not been published yet.
+            if (claim) {
+                executingCommand?.cancel()
+                mode = ReadingViewportPolicy.Mode.Reading
+                userScrolling = false
+                restoreAnchor = false
+                anchorKey = TimelineDisplayRow.keyFor(address.row, address.ordinal / TimelineReplyPages.BLOCKS_PER_PAGE)
+                anchorRowKey = address.row
+                anchorOffset = 0
+                headingRequest = null
+                headingTarget = null
+                pendingNestedClaim = address
+                if (contentAnchor?.let { it.row == address.row && it.token.ordinal == address.ordinal && it.nested != null } != true)
+                    contentAnchor = null
+            }
             contentReading.captureNested(address, currentPresentation, position)?.let { captured ->
                 val previous = contentAnchor?.takeIf { it.row == captured.row &&
                     it.token.ordinal == captured.token.ordinal && it.prepared === captured.prepared && it.nested != null }
-                if (claim || mode == ReadingViewportPolicy.Mode.Reading && previous != null) {
-                    if (claim) {
-                        // A genuine inner drag cancels the current outer command.
-                        // Restoring an inner position never claims reading intent.
-                        executingCommand?.cancel()
-                        mode = ReadingViewportPolicy.Mode.Reading
-                        userScrolling = false
-                        restoreAnchor = false
-                        anchorKey = TimelineDisplayRow.keyFor(address.row, address.ordinal / TimelineReplyPages.BLOCKS_PER_PAGE)
-                        anchorRowKey = address.row
-                        anchorOffset = 0
-                        headingRequest = null
-                        headingTarget = null
-                    }
+                if (mode == ReadingViewportPolicy.Mode.Reading && (previous != null || pendingNestedClaim == address)) {
                     contentAnchor = if (previous == null) captured else captured.copy(
-                        relativeY = previous.relativeY, withinBlock = previous.withinBlock)
+                        relativeY = previous.relativeY, withinBlock = previous.withinBlock,
+                        viewportOriginY = previous.viewportOriginY)
+                    pendingNestedClaim = null
                 }
             }
+            if (!claim && pendingNestedClaim == address) pendingNestedClaim = null
         }
     }
     val savedNested: (ReplyContentReading.Address, PreparedReplyBlock) -> ReplyContentReading.NestedPosition? = remember(contentReading) {
@@ -150,6 +157,7 @@ internal fun ConversationTimelineViewport(
                     anchorKey = null
                     anchorRowKey = null
                     contentAnchor = null
+                    pendingNestedClaim = null
                     headingRequest = null
                     headingTarget = null
                 }
@@ -240,6 +248,7 @@ internal fun ConversationTimelineViewport(
             if (threadChanged) {
                 mode = ReadingViewportPolicy.Mode.Following
                 contentAnchor = null
+                pendingNestedClaim = null
                 unreadSteps = 0
                 pendingFollow = true
             }
@@ -253,6 +262,7 @@ internal fun ConversationTimelineViewport(
                 anchorKey = null
                 anchorRowKey = null
                 contentAnchor = null
+                pendingNestedClaim = null
             }
             if (sample.mode != mode) {
                 if (!mode.followsTail) unreadSteps += changed.newSteps
@@ -273,6 +283,7 @@ internal fun ConversationTimelineViewport(
                         if (ReadingViewportPolicy.resumesFollowing(true, measured && sample.tailSize >= 0, sample.canForward)) {
                             mode = ReadingViewportPolicy.Mode.Following
                             contentAnchor = null
+                            pendingNestedClaim = null
                             unreadSteps = 0
                             return@collect
                         }
@@ -509,6 +520,7 @@ internal fun ConversationTimelineViewport(
                         anchorKey = null
                         anchorRowKey = null
                         contentAnchor = null
+                        pendingNestedClaim = null
                         userScrolling = false
                         mode = ReadingViewportPolicy.Mode.Returning
                     },
@@ -536,6 +548,7 @@ internal fun ConversationTimelineViewport(
                         anchorKey = null
                         anchorRowKey = null
                         contentAnchor = null
+                        pendingNestedClaim = null
                         userScrolling = false
                         headingTarget = null
                         headingRequest = entry
