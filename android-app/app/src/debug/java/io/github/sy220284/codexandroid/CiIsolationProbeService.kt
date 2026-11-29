@@ -85,27 +85,7 @@ class CiIsolationProbeService : Service() {
         }.getOrElse { "unavailable:" + it.javaClass.simpleName })
         result.putString("childBoundary", runCatching {
             // The path is a positional argument, never interpolated into the fixed script.
-            val script = """printf 'uid='; /system/bin/id -u; if /system/bin/cat "${' >/dev/null 2>&1; then printf 'privateRead=true'; else printf 'privateRead=false'; fi"""
-            val child = ProcessBuilder("/system/bin/sh", "-c", script, "probe", path)
-                .redirectErrorStream(true).start()
-            try {
-                if (!child.waitFor(3, TimeUnit.SECONDS)) error("child boundary probe timed out")
-                check(child.exitValue() == 0)
-                child.inputStream.bufferedReader().use { it.readText() }
-            } finally { child.destroyForcibly() }
-        }.getOrElse { "unavailable:" + it.javaClass.simpleName })
-        reply.data = result
-        request.replyTo.send(reply)
-        true
-    })
-    override fun onBind(intent: Intent?): IBinder = receiver.binder
-
-    override fun onDestroy() {
-        worker.quitSafely()
-        super.onDestroy()
-    }
-}
-}1" >/dev/null 2>&1; then printf 'privateRead=true'; else printf 'privateRead=false'; fi"""
+            val script = "printf 'uid='; /system/bin/id -u; if /system/bin/cat \"\$1\" >/dev/null 2>&1; then printf 'privateRead=true'; else printf 'privateRead=false'; fi"
             val child = ProcessBuilder("/system/bin/sh", "-c", script, "probe", path)
                 .redirectErrorStream(true).start()
             try {
