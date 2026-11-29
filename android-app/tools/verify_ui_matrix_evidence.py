@@ -6,7 +6,7 @@ import re
 import os
 import sys
 from pathlib import Path
-from device_matrix import CONFIG, MODES, PROFILES, dimensions, INDEPENDENT_IDS, independent_device, minimum_tests, SHARDS, audit_theme
+from device_matrix import CONFIG, MODES, PROFILES, dimensions, INDEPENDENT_IDS, independent_device, minimum_tests, SHARDS, audit_theme, shard_classes
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
@@ -47,7 +47,30 @@ def design_review(observations):
             issues.append(f"{device}: 动效专项失败或缺失")
     return {"status": "blocked" if issues else "manual_review_required", "issues": issues}
 
-def validate(root, source):
+# The current checkout is independent of the runner's reported successful IDs.
+# Matrix classes use ordinary Kotlin JUnit4 methods; reject unsupported test
+# declaration shapes instead of silently ignoring cases.
+TEST_PACKAGE = "io.github.sy220284.codexandroid"
+TEST_SOURCE = Path(__file__).resolve().parents[1] / "app/src/androidTest/java" / TEST_PACKAGE.replace(".", "/")
+TEST_METHOD = re.compile(r"(?m)^\s*@Test(?:\([^\n]*\))?\s+fun\s+([A-Za-z_]\w*)\s*\(")
+
+def declared_test_ids(source_dir, class_name):
+    path = source_dir / (class_name + ".kt")
+    text = path.read_text(encoding="utf-8")
+    names = TEST_METHOD.findall(text)
+    if (not names or len(names) != len(set(names))
+        or len(names) != len(re.findall(r"(?m)^\s*@(?:org\.junit\.)?Test\b", text))
+        or re.search(r"(?m)^\s*@(?:org\.junit\.)?Ignore\b", text)
+        or not re.search(r"(?m)^package\s+" + re.escape(TEST_PACKAGE) + r"\s*$", text)
+        or not re.search(r"(?m)^class\s+" + re.escape(class_name) + r"\b", text)):
+        raise ValueError(f"Cannot establish complete JUnit inventory: {path}")
+    return {f"{TEST_PACKAGE}.{class_name}#{name}" for name in names}
+
+def expected_test_ids(source_dir, profile, mode):
+    return set().union(*(declared_test_ids(source_dir, cls)
+                         for shard in SHARDS for cls in shard_classes(profile, mode, shard)))
+
+def validate(root, source, test_source_dir=TEST_SOURCE):
     expected = {(profile, mode) for profile in PROFILES for mode in MODES}
     expected_dirs = {f"ui-proof-{p}-{m}" for p,m in expected}
     present_dirs = {p.name for p in root.iterdir()} if root.is_dir() else set()
@@ -95,6 +118,9 @@ def validate(root, source):
             if len(ids) < minimum_tests(profile,mode) or len(ids) != report["tests"] or len(set(ids)) != len(ids):
                 raise ValueError("Missing or duplicate test completions")
             actual=set(ids)
+            declared = expected_test_ids(test_source_dir, profile, mode)
+            if actual != declared:
+                raise ValueError(f"Source test inventory mismatch: missing={sorted(declared-actual)}, unexpected={sorted(actual-declared)}")
             platform={i for i in actual if ".SelfUpdateInstallerIntentInstrumentedTest#" in i}
             if platform != (INDEPENDENT_IDS if independent_device(profile,mode) else set()):
                 raise ValueError(f"{profile}/{mode}: missing or unexpected screen-independent installer cases")

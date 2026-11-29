@@ -43,6 +43,15 @@ class ReplyContentAnchorPolicyTest {
         val revised = List(18) { p("新增 $it") } + listOf(old[0], old[2])
         assertEquals(18, locate(token(old, 1), revised)?.ordinal)
     }
+    @Test fun deletedReadingContentUsesEitherSurvivingNeighborAtItsActualBoundary() {
+        val old = listOf(p("前文保留"), p("原本正在阅读且已删除的内容"), p("后文保留"))
+        val anchor = token(old, 1, 5)
+        val inserted = List(24) { p("无关新增段落 $it") }
+        assertEquals(ReplyContentAnchorPolicy.Match(24, old[0].block.text.length, true),
+            locate(anchor, inserted + old[0]))
+        assertEquals(ReplyContentAnchorPolicy.Match(24, 0, true),
+            locate(anchor, inserted + old[2]))
+    }
     @Test fun removedTextUsesNearestContentWithinTheSameReply() {
         val old = List(9) { p("已删除 $it") }
         val anchor = token(old, 8)

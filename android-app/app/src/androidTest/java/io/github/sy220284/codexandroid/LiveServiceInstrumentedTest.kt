@@ -39,7 +39,7 @@ class LiveServiceInstrumentedTest {
                 val thread = start.getJSONObject("thread").getString("id")
                 val marker = "CODEX_RUNTIME_" + UUID.randomUUID().toString().replace("-", "")
                 val completed = CompletableDeferred<JSONObject>()
-                val output = StringBuilder()
+                val outputByTurn = mutableMapOf<String, MutableList<Pair<String, String>>>()
                 val listener = launch(start = CoroutineStart.UNDISPATCHED) {
                     bridge.events.collect { event ->
                         val params = event.optJSONObject("params") ?: return@collect
@@ -47,7 +47,11 @@ class LiveServiceInstrumentedTest {
                         when (event.optString("method")) {
                             "item/completed" -> {
                                 val item = params.optJSONObject("item") ?: return@collect
-                                if (item.optString("type") == "agentMessage") output.append(item.optString("text"))
+                                if (item.optString("type") == "agentMessage") {
+                                    val turnId = params.getString("turnId")
+                                    outputByTurn.getOrPut(turnId) { mutableListOf() }
+                                        .add(item.optString("phase") to item.optString("text"))
+                                }
                             }
                             "turn/completed" -> completed.complete(params.getJSONObject("turn"))
                         }
@@ -59,7 +63,12 @@ class LiveServiceInstrumentedTest {
                     val final = completed.await()
                     assertEquals(accepted.getJSONObject("turn").getString("id"), final.getString("id"))
                     assertEquals("completed", final.getString("status"))
-                    assertTrue("真实模型未返回测试标记", output.contains(marker))
+                    // A marker in commentary, a previous turn or multiple
+                    // concatenated fragments cannot prove the final reply.
+                    val replies = outputByTurn[final.getString("id")].orEmpty()
+                    val answer = replies.lastOrNull { it.first == "final_answer" }
+                        ?: replies.lastOrNull { it.first.isEmpty() }
+                    assertEquals("真实模型最终正文与测试指令不一致", marker, answer?.second?.trim())
                     args.getString("liveMcp")?.takeIf { it.isNotBlank() }?.let { server ->
                         val data = bridge.request("mcpServerStatus/list", JSONObject()
                             .put("threadId", thread).put("serverName", server)).objects()

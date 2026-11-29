@@ -608,21 +608,20 @@ class UiPopulatedSubpagesInstrumentedTest {
     }
 
     @Test fun composerKeepsStopAndSteerReachableDuringActiveTurn() {
-        var sent = false
-        var queued = false
-        var stopped = false
+        val actions = mutableListOf<Pair<String, String>>()
         var runningDraft by mutableStateOf("")
         rule.setContent {
             CodexTheme {
                 androidx.compose.foundation.layout.Column {
                     ComposerQueueAction(visible = runningDraft.isNotBlank(), enabled = true,
-                        onQueue = { queued = true; runningDraft = "" })
+                        onQueue = { actions += "queue" to runningDraft; runningDraft = "" })
                     ConversationComposer(
                         draft = runningDraft, onDraftChange = { runningDraft = it },
                         attachedCount = 0, connected = true,
                         running = true, stopping = false,
                         canStop = true, canSend = runningDraft.isNotBlank(), sending = false,
-                        onStop = { stopped = true }, onSend = { sent = true; runningDraft = "" }
+                        onStop = { actions += "stop" to runningDraft },
+                        onSend = { actions += "steer" to runningDraft; runningDraft = "" }
                     )
                 }
             }
@@ -640,11 +639,11 @@ class UiPopulatedSubpagesInstrumentedTest {
         rule.onNodeWithTag("composer-send").assertIsDisplayed()
         rule.onNode(hasTestTag("composer-stop") and hasAnyAncestor(hasTestTag("conversation-composer"))).assertIsDisplayed()
         rule.onNodeWithTag("composer-stop").performClick()
-        rule.runOnIdle { assertEquals(true, stopped); stopped = false }
+        rule.runOnIdle { assertEquals(listOf("stop" to "检查这一轮修改"), actions) }
         rule.onNodeWithTag("composer-input").assertTextContains("检查这一轮修改")
         capture("audit-composer-running-android.png")
         rule.onNodeWithTag("composer-send-queue").performClick()
-        rule.runOnIdle { assertEquals(true, queued) }
+        rule.runOnIdle { assertEquals(listOf("stop" to "检查这一轮修改", "queue" to "检查这一轮修改"), actions) }
         rule.onNodeWithTag("composer-send-queue").assertDoesNotExist()
         rule.onNodeWithTag("composer-stop").assertIsDisplayed()
         rule.onNodeWithTag("composer-send").assertDoesNotExist()
@@ -653,8 +652,9 @@ class UiPopulatedSubpagesInstrumentedTest {
         rule.onNodeWithTag("composer-send-queue").assertDoesNotExist()
         rule.onNodeWithTag("composer-stop").performClick()
         rule.runOnIdle {
-            assertEquals(true, stopped)
-            assertEquals(true, sent)
+            assertEquals(listOf("stop" to "检查这一轮修改", "queue" to "检查这一轮修改",
+                "steer" to "补充当前任务", "stop" to ""), actions)
+            assertEquals("", runningDraft)
         }
     }
 

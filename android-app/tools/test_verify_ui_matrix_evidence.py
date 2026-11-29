@@ -6,13 +6,35 @@ from device_matrix import CONFIG, MODES, PROFILES, dimensions, INDEPENDENT_IDS, 
 from verify_ui_matrix_evidence import validate
 
 class MatrixEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.test_source = Path(directory.name)
+        self.package = "io.github.sy220284.codexandroid"
+        self.visual_ids = []
+        for classes in SHARDS.values():
+            for cls in classes:
+                names = [f"test{i}" for i in range(28)]
+                self.visual_ids.extend(f"{self.package}.{cls}#{name}" for name in names)
+                self.write_class(cls, names)
+        cls = "SelfUpdateInstallerIntentInstrumentedTest"
+        self.write_class(cls, sorted(i.split("#", 1)[1] for i in INDEPENDENT_IDS))
+
+    def write_class(self, cls, names):
+        body = "\n".join(f"    @Test fun {name}() {{}}" for name in names)
+        (self.test_source / (cls + ".kt")).write_text(
+            f"package {self.package}\nclass {cls} {{\n{body}\n}}\n", encoding="utf-8")
+
+    def validate(self, root, source):
+        return validate(root, source, test_source_dir=self.test_source)
+
     def build(self, root):
         for profile in PROFILES:
             for mode in MODES:
                 folder = root/f"ui-proof-{profile}-{mode}"
                 folder.mkdir()
                 (folder/"ui-visual-evidence").mkdir()
-                ids = [f"Example#test{i}" for i in range(CONFIG["minimum_ui_tests"]-len(INDEPENDENT_IDS))]
+                ids = self.visual_ids.copy()
                 if independent_device(profile,mode): ids+=sorted(INDEPENDENT_IDS)
                 self.write(folder/f"ui-{mode}-diagnosis.json", dict(dimensions(profile,mode),
                     status="passed", commit="head", profile=profile, mode=mode, audit_theme=audit_theme(mode),
@@ -35,8 +57,8 @@ class MatrixEvidenceTests(unittest.TestCase):
     def test_complete_four_mode_matrix(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); self.build(root)
-            result = validate(root,"head")
-            self.assertEqual((CONFIG["minimum_ui_tests"]-len(INDEPENDENT_IDS))*4+len(INDEPENDENT_IDS),result["executions"])
+            result = self.validate(root,"head")
+            self.assertEqual(len(self.visual_ids)*4+len(INDEPENDENT_IDS),result["executions"])
             self.assertEqual("passed", result["functional_status"])
             self.assertEqual("manual_review_required", result["design_review"]["status"])
     def test_wrong_theme_blocks_design_approval_only(self):
@@ -44,7 +66,7 @@ class MatrixEvidenceTests(unittest.TestCase):
             root=Path(d); self.build(root)
             path=root/"ui-proof-mainstream-adaptive/ui-adaptive-diagnosis.json"
             data=json.loads(path.read_text()); data["audit_theme"]="light"; self.write(path,data)
-            result=validate(root,"head")
+            result=self.validate(root,"head")
             self.assertEqual("passed",result["functional_status"])
             self.assertEqual("blocked",result["design_review"]["status"])
 
@@ -53,20 +75,58 @@ class MatrixEvidenceTests(unittest.TestCase):
             root=Path(d); self.build(root)
             path=root/"ui-proof-mainstream-adaptive/ui-adaptive-diagnosis.json"
             data=json.loads(path.read_text()); data["test_ids"][-1]="Different#test"; self.write(path,data)
-            with self.assertRaises(ValueError): validate(root,"head")
+            with self.assertRaises(ValueError): self.validate(root,"head")
+    def test_all_devices_omitting_same_case_above_floor_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d); self.build(root)
+            missing = self.visual_ids[0]
+            for profile in PROFILES:
+                for mode in MODES:
+                    path = root / f"ui-proof-{profile}-{mode}/ui-{mode}-diagnosis.json"
+                    data = json.loads(path.read_text())
+                    data["test_ids"].remove(missing)
+                    data["tests"] = len(data["test_ids"])
+                    self.assertGreater(data["tests"], CONFIG["minimum_ui_tests"])
+                    self.write(path, data)
+            with self.assertRaisesRegex(ValueError, "Source test inventory mismatch.*missing="):
+                self.validate(root, "head")
+
+    def test_all_devices_substituting_same_case_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d); self.build(root)
+            for profile in PROFILES:
+                for mode in MODES:
+                    path = root / f"ui-proof-{profile}-{mode}/ui-{mode}-diagnosis.json"
+                    data = json.loads(path.read_text())
+                    data["test_ids"][0] = self.visual_ids[0] + "Unexpected"
+                    self.write(path, data)
+            with self.assertRaisesRegex(ValueError, "Source test inventory mismatch.*unexpected="):
+                self.validate(root, "head")
+
+    def test_unsupported_or_ignored_source_declaration_fails_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d); self.build(root)
+            path = self.test_source / (SHARDS["navigation"][0] + ".kt")
+            original = path.read_text()
+            for changed in (original.replace("@Test fun", "@Ignore\n    @Test fun", 1),
+                            original.replace("@Test fun", "@org.junit.Test fun", 1)):
+                path.write_text(changed)
+                with self.assertRaisesRegex(ValueError, "Cannot establish complete JUnit inventory"):
+                    self.validate(root, "head")
+
     def test_missing_and_stale_proof_are_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); self.build(root)
-            with self.assertRaises(ValueError): validate(root,"different")
+            with self.assertRaises(ValueError): self.validate(root,"different")
             (root/"ui-proof-mainstream-adaptive").rename(root/"unexpected")
-            with self.assertRaises(ValueError): validate(root,"head")
+            with self.assertRaises(ValueError): self.validate(root,"head")
     def test_visual_and_motion_failures_block_design_approval_only(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); self.build(root)
             folder=root/"ui-proof-mainstream-baseline"
             self.write(folder/"ui-motion-performance.json",{"frames":0})
             (folder/"ui-visual-evidence/report.json").unlink()
-            result=validate(root,"head")
+            result=self.validate(root,"head")
             self.assertEqual("passed",result["functional_status"])
             self.assertEqual("blocked",result["design_review"]["status"])
             self.assertEqual(2,len(result["design_review"]["issues"]))
@@ -78,7 +138,7 @@ class MatrixEvidenceTests(unittest.TestCase):
             path=root/"ui-proof-ultra-adaptive/ui-adaptive-diagnosis.json"
             report=json.loads(path.read_text()); report["missing_screens"]=["diff-reader"]
             self.write(path,report)
-            result=validate(root,"head")
+            result=self.validate(root,"head")
             self.assertEqual("blocked",result["design_review"]["status"])
             self.assertEqual(2,len(result["design_review"]["issues"]))
 
@@ -88,7 +148,7 @@ class MatrixEvidenceTests(unittest.TestCase):
             self.write(root/"ui-proof-mainstream-baseline/ui-motion-diagnosis.json",{"status":"failed"})
             (root/"ui-proof-ultra-adaptive/ui-adaptive-diagnosis.json").unlink()
             with self.assertRaises(ValueError) as caught:
-                validate(root,"head")
+                self.validate(root,"head")
             self.assertIn("ultra/adaptive",str(caught.exception))
 
     def test_installer_contract_must_run_once_on_designated_device(self):
@@ -96,21 +156,21 @@ class MatrixEvidenceTests(unittest.TestCase):
             root=Path(d); self.build(root)
             path=root/"ui-proof-mainstream-baseline/ui-baseline-diagnosis.json"
             data=json.loads(path.read_text()); data["test_ids"][-1]="Example#fake"; self.write(path,data)
-            with self.assertRaises(ValueError): validate(root,"head")
+            with self.assertRaises(ValueError): self.validate(root,"head")
 
     def test_shard_ids_cannot_be_reused_across_configurations(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); self.build(root)
             path=root/"ui-proof-ultra-baseline/ui-baseline-diagnosis.json"
             data=json.loads(path.read_text()); data["shard_run_ids"]["navigation"]="mainstreamadaptivenavigation"; self.write(path,data)
-            with self.assertRaises(ValueError): validate(root,"head")
+            with self.assertRaises(ValueError): self.validate(root,"head")
 
     def test_removed_compact_profile_cannot_supply_evidence(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); self.build(root)
             (root/"ui-proof-compact-baseline").mkdir()
             with self.assertRaisesRegex(ValueError, "unexpected"):
-                validate(root,"head")
+                self.validate(root,"head")
 
     def test_raw_motion_evidence_rejects_wrong_renderer_drops_and_false_summary(self):
         with tempfile.TemporaryDirectory() as d:
@@ -124,11 +184,11 @@ class MatrixEvidenceTests(unittest.TestCase):
                             {"very_slow_frames":3}):
                 with self.subTest(changes=changes):
                     self.write(path,dict(valid,**changes))
-                    result=validate(root,"head")
+                    result=self.validate(root,"head")
                     self.assertEqual("blocked",result["design_review"]["status"])
                     self.assertEqual("passed",result["functional_status"])
             self.write(path,valid)
-            self.assertEqual(4,validate(root,"head")["device_configurations"])
+            self.assertEqual(4,self.validate(root,"head")["device_configurations"])
 
     def test_matrix_rejects_different_apk_bytes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -137,4 +197,4 @@ class MatrixEvidenceTests(unittest.TestCase):
             data=json.loads(path.read_text())
             data["tested_apk_sha256"]["debug/app-debug.apk"]="c"*64
             self.write(path,data)
-            with self.assertRaises(ValueError): validate(root,"head")
+            with self.assertRaises(ValueError): self.validate(root,"head")
