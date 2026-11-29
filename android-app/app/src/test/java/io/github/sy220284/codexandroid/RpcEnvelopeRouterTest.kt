@@ -29,12 +29,14 @@ class RpcEnvelopeRouterTest {
             RpcEnvelopeRouter.classify(JSONObject().put("id", 4)))
     }
 
-    @Test fun knownApprovalAndUserInputAreSupportedHostRequests() {
+    @Test fun knownApprovalAndDynamicToolCallsAreSupportedHostRequests() {
         for (method in listOf(
             "item/commandExecution/requestApproval",
+            "item/fileChange/requestApproval",
             "item/permissions/requestApproval",
             "item/tool/requestUserInput",
-            "mcpServer/elicitation/request"
+            "mcpServer/elicitation/request",
+            "item/tool/call"
         )) {
             assertEquals(RpcEnvelopeKind.HostRequest,
                 RpcEnvelopeRouter.classify(JSONObject().put("id", "approval")
@@ -48,7 +50,6 @@ class RpcEnvelopeRouterTest {
             "item/fileChange/requestApproval",
             "item/permissions/requestApproval",
             "item/tool/requestUserInput",
-            "item/fileChange/requestApproval",
             "mcpServer/elicitation/request",
             "item/tool/call",
             "account/chatgptAuthTokens/refresh",
