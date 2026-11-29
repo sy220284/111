@@ -180,6 +180,10 @@ class UiMotionPerformanceInstrumentedTest {
                 beginStage("drawer_close_settings_entrance")
                 physicalTap("设置")
                 waitForLabel("设置", textOnly = true)
+                // The drawer row and destination share the title "设置".
+                // Wait for settings-only content, so back is sent to the
+                // destination rather than the drawer while it is closing.
+                waitForLabel("运行服务", textOnly = true)
                 beginStage("settings_back_chat_entrance")
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 Thread.sleep(650)
