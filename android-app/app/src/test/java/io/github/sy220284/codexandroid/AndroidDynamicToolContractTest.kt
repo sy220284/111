@@ -39,6 +39,16 @@ class AndroidDynamicToolContractTest {
         assertEquals(listOf(approval), listOf(dynamic, approval).forThread(thread))
     }
 
+    @Test fun successPayloadRemainsWithinTheWireSizeBudget() {
+        val response = AndroidDynamicToolContract.success(
+            JSONObject().put("text", "长".repeat(20_000))
+        )
+        assertTrue(response.toString().toByteArray(Charsets.UTF_8).size <=
+            AndroidDynamicToolContract.MAX_OUTPUT_BYTES)
+        assertTrue(response.getJSONArray("contentItems").getJSONObject(0)
+            .getString("text").contains("truncated"))
+    }
+
     @Test fun toolResultsUseOfficialContentItemsAndSuccessFlag() {
         val success = AndroidDynamicToolContract.success(JSONObject().put("threadId", "thread-1"))
         assertTrue(success.getBoolean("success"))
