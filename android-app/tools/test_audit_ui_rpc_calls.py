@@ -142,11 +142,12 @@ class SurfaceHierarchyContractTest(unittest.TestCase):
           }
           if (page.id != destination) {}
         }
-        SidebarSessions()
+        SidebarDirectorySurface()
         '''
         return {
             "UiFeatureCatalog.kt": catalog,
             "AppNavigation.kt": navigation,
+            "SidebarSessions.kt": "fun SidebarDirectorySurface() { SidebarSessions() }\nfun SidebarSessions() {}",
             "SettingsHub.kt": "AppUpdateCard()",
             "Screen.kt": "OutlinedButton(onClick = { save() })",
         }
@@ -196,6 +197,14 @@ class SurfaceHierarchyContractTest(unittest.TestCase):
             '"threads" -> { openDrawer() }\n"search" -> { unrelated = true }')
         self.assertEqual(["search:弹层入口或组件未接通"],
                          audit_surface_hierarchy(fixture, ids)["missingSurfaceMappings"])
+
+    def test_sidebar_directory_wrapper_must_reach_interactive_session_surface(self):
+        fixture = self.fixture()
+        fixture["SidebarSessions.kt"] = fixture["SidebarSessions.kt"].replace(
+            "SidebarDirectorySurface() { SidebarSessions() }",
+            "SidebarDirectorySurface() { unrelated() }")
+        report = audit_surface_hierarchy(fixture, {"home", "threads", "usage", "limits"})
+        self.assertIn("threads:弹层入口或组件未接通", report["missingSurfaceMappings"])
 
     def test_missing_sheet_dispatch_is_detected(self):
         fixture = self.fixture()
