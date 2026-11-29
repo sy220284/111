@@ -9,12 +9,17 @@ import kotlinx.coroutines.flow.update
  * Commit stays on Main, checking the original core session, timeline ownership
  * and snapshot identity. Selected and offscreen tasks use the same engine.
  */
+internal class TurnCompletionCommit(
+    val turnId: String,
+    val accepts: (List<TimelineItem>) -> Boolean,
+    val committed: () -> Unit
+)
+
 internal object TimelineEventEngine {
-    suspend fun applyEvent(vm: CodexViewModel, event: CoreNotification, completedTurn: String? = null): Boolean {
+    suspend fun applyEvent(vm: CodexViewModel, event: CoreNotification, completion: TurnCompletionCommit? = null): Boolean {
         val thread = event.params.getString("threadId")
-        fun canFinish(state: ActiveConversationContext) = completedTurn != null &&
-            state.threadId == thread && (state.turnId.isNullOrBlank() || state.turnId == completedTurn) &&
-            vm.threadExecutions.value[thread] == null
+        fun canFinish(state: ActiveConversationContext, accepted: TurnCompletionCommit?) = accepted != null &&
+            state.threadId == thread && (state.turnId.isNullOrBlank() || state.turnId == accepted.turnId)
         fun visible() = vm.activeThread.value == thread && vm.hydratingThread != thread
         while (vm.bridge.isCurrentEvent(event.wire)) {
             val selected = visible()
@@ -35,18 +40,22 @@ internal object TimelineEventEngine {
             if (selected) {
                 if (vm.timelineEpoch != epoch || vm.timeline.value !== before) continue
                 // No suspension between ownership validation and publication.
+                val accepted = completion?.takeIf { it.accepts(before.orEmpty()) }
                 vm.conversationState.update { state ->
-                    if (canFinish(state)) state.copy(timeline = next, running = false, turnId = null)
+                    if (canFinish(state, accepted)) state.copy(timeline = next, running = false, turnId = null)
                     else if (next !== before) state.copy(timeline = next) else state
                 }
+                accepted?.committed?.invoke()
                 return true
             }
             if (vm.liveTimelines.publish(thread, before, next, vm.threadExecutions.value.keys)) {
                 // Hydration will merge the event into the selected history. Its header
                 // may still belong to this turn, but a newer turn must remain running.
+                val accepted = completion?.takeIf { it.accepts(before.orEmpty()) }
                 vm.conversationState.update { state ->
-                    if (canFinish(state)) state.copy(running = false, turnId = null) else state
+                    if (canFinish(state, accepted)) state.copy(running = false, turnId = null) else state
                 }
+                accepted?.committed?.invoke()
                 return false
             }
         }

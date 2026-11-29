@@ -14,7 +14,16 @@ import java.util.zip.ZipInputStream
 internal object RuntimePayloadIntegrity {
     data class Entry(val name: String, val digest: String, val size: Long, val canonical: String)
 
-    private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+    private fun hex(bytes: ByteArray): String {
+        val digits = "0123456789abcdef"
+        return String(CharArray(bytes.size * 2).also { out ->
+            for (i in bytes.indices) {
+                val value = bytes[i].toInt() and 255
+                out[i * 2] = digits[value ushr 4]
+                out[i * 2 + 1] = digits[value and 15]
+            }
+        })
+    }
 
     fun manifestDigest(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
@@ -42,9 +51,8 @@ internal object RuntimePayloadIntegrity {
         return entries
     }
 
-    private fun sha(input: InputStream): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val bytes = ByteArray(65536)
+    private fun sha(input: InputStream, digest: MessageDigest, bytes: ByteArray): String {
+        digest.reset()
         while (true) {
             val n = input.read(bytes)
             if (n < 0) break
@@ -59,6 +67,8 @@ internal object RuntimePayloadIntegrity {
         if (!Files.isDirectory(base, NOFOLLOW_LINKS) || Files.isSymbolicLink(base.parent)) return false
         val expected = entries.associateBy { it.name }
         val directories = mutableSetOf(base)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(65536)
         for (entry in entries) {
             val path = base.resolve(entry.name).normalize()
             if (!path.startsWith(base) || !Files.isRegularFile(path, NOFOLLOW_LINKS)) return false
@@ -69,7 +79,7 @@ internal object RuntimePayloadIntegrity {
                 parent = parent.parent
             }
             if (Files.size(path) != entry.size) return false
-            if (Files.newInputStream(path, NOFOLLOW_LINKS).use(::sha) != entry.digest) return false
+            if (Files.newInputStream(path, NOFOLLOW_LINKS).use { sha(it, digest, buffer) } != entry.digest) return false
         }
         return entries.isNotEmpty() && Files.walk(base).use { paths ->
             paths.allMatch { path ->

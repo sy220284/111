@@ -18,7 +18,7 @@ class AccountLoginControllerTest {
         val response = CompletableDeferred<JSONObject>()
         val calls = mutableListOf<String>()
         val controller = AccountLoginController(this, { false },
-            { AccountLoginRequest({ true }) { method, _ -> calls += method; response.await() } },
+            { AccountLoginRequest({ true }, { calls += "account/login/start"; response.await() }, { error("unexpected cancellation") }) },
             {}, {})
         controller.start("chatgptDeviceCode")
         controller.start("chatgptDeviceCode")
@@ -40,7 +40,7 @@ class AccountLoginControllerTest {
         var error: String? = null
         var refreshes = 0
         val controller = AccountLoginController(this, { false },
-            { AccountLoginRequest({ true }) { _, _ -> response.await() } },
+            { AccountLoginRequest({ true }, { response.await() }, { error("unexpected cancellation") }) },
             { error = it }, { refreshes++ })
         controller.start("chatgptDeviceCode")
         runCurrent()
@@ -59,7 +59,7 @@ class AccountLoginControllerTest {
         var n = 0
         val controller = AccountLoginController(this, { false }, {
             val response = if (n++ == 0) first else second
-            AccountLoginRequest({ true }) { _, _ -> response.await() }
+            AccountLoginRequest({ true }, { response.await() }, { error("unexpected cancellation") })
         }, {}, {})
         controller.start("chatgptDeviceCode")
         runCurrent()
@@ -79,14 +79,14 @@ class AccountLoginControllerTest {
         var blocked = true
         val calls = mutableListOf<String>()
         val controller = AccountLoginController(this, { blocked },
-            { AccountLoginRequest({ true }) { method, params ->
-                calls += method
-                if (method == "account/login/start") receipt("first")
-                else {
-                    assertEquals("first", params.getString("loginId"))
-                    JSONObject()
-                }
-            } }, {}, {})
+            { AccountLoginRequest({ true }, {
+                calls += "account/login/start"
+                receipt("first")
+            }, { params ->
+                calls += "account/login/cancel"
+                assertEquals("first", params.getString("loginId"))
+                JSONObject()
+            }) }, {}, {})
         controller.start("chatgptDeviceCode")
         assertFalse(controller.state.value.protected)
         blocked = false

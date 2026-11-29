@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TimelinePresentationEngineTest {
+    @Test fun pageReentryReusesCompletedProjectionAndIdentityChangeInvalidates() = kotlinx.coroutines.runBlocking {
+        val owner = TimelinePresentationOwner()
+        val frame = ActiveConversationContext("/workspace", threadId = "thread",
+            timeline = IndexedTimeline.from(listOf(TimelineItem("a", "agentMessage", "内容", "completed", turnId = "turn"))))
+        val id = TimelinePresentationIdentity(1, 2, "thread", 3)
+        val first = owner.prepare(id, frame, false)
+        val again = owner.prepare(id, frame, false)
+        assertSame(first.active, again.active)
+        assertSame(first.history, again.history)
+        owner.invalidate()
+        val fresh = owner.prepare(id, frame, false)
+        assertNotSame(first.active, fresh.active)
+        val other = owner.prepare(id.copy(account = 2), frame, false)
+        assertNotSame(fresh.active, other.active)
+    }
+
     @Test fun metadataOnlyUpdatesRetainBothPreparedPartitions() {
         val timeline = IndexedTimeline.from(listOf(
             TimelineItem("history", "agentMessage", "历史", "completed", turnId = "previous"),

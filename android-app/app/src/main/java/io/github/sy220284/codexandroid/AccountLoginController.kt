@@ -22,7 +22,8 @@ internal data class AccountLoginState(
 /** Narrow request port; the composition root captures the actual connection/account lease. */
 internal class AccountLoginRequest(
     val current: () -> Boolean,
-    val request: suspend (String, JSONObject) -> JSONObject
+    val start: suspend (JSONObject) -> JSONObject,
+    val cancel: suspend (JSONObject) -> JSONObject
 )
 
 /** Main-confined owner of login admission, receipt, completion and invalidation.
@@ -60,7 +61,7 @@ internal class AccountLoginController(
         mutableState.value = AccountLoginState(busy = true)
         scope.launch {
             try {
-                val response = owner.request("account/login/start", JSONObject().put("type", type))
+                val response = owner.start(JSONObject().put("type", type))
                 if (token != generation || !owner.current()) return@launch
                 val next = if (type == "chatgptDeviceCode") {
                     val login = AccountLoginContract.device(response)
@@ -96,7 +97,7 @@ internal class AccountLoginController(
         mutableState.value = snapshot.copy(busy = true)
         scope.launch {
             try {
-                owner.request("account/login/cancel", JSONObject().put("loginId", snapshot.id))
+                owner.cancel(JSONObject().put("loginId", snapshot.id))
                 if (token == generation && owner.current() && state.value.id == snapshot.id) {
                     mutableState.value = AccountLoginState(busy = true)
                     report(null)

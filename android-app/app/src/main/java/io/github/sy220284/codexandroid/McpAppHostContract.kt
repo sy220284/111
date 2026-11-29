@@ -54,35 +54,19 @@ internal class McpAppHostContract(private val call: JSONObject, private val orig
     fun scoped(params: JSONObject, thread: String): JSONObject = params.put("threadId", thread)
         .put("server", server).apply { environment?.let { put("environmentId", it) } }
     fun catalogRequest(thread: String) = JSONObject().put("threadId", thread).put("serverName", server)
-        .put("detail", "full").put("limit", 20).apply { environment?.let { put("environmentId", it) } }
-    suspend fun readRegistration(thread: String, read: suspend (JSONObject) -> JSONObject): JSONObject {
-        var found: JSONObject? = null
-        var count = 0
-        val seen = mutableSetOf<String>()
-        var cursor: String? = null
-        repeat(32) {
-            val request = catalogRequest(thread).apply { cursor?.let { put("cursor", it) } }
-            val result = read(request)
-            val page = result.getJSONArray("data")
-            for (index in 0 until page.length()) {
-                require(++count <= 640) { "应用服务目录超过宿主容量" }
-                val item = page.getJSONObject(index)
-                if (matches(item)) {
-                    require(found == null) { "工具服务归属重复" }
-                    found = item
-                }
-            }
-            if (result.isNull("nextCursor")) return requireNotNull(found) { "工具服务归属无法确认" }
-            cursor = result.opt("nextCursor") as? String ?: error("服务目录分页回执无效")
-            require(!cursor.isNullOrBlank() && seen.add(requireNotNull(cursor))) { "服务目录分页回执重复或无效" }
-        }
-        error("应用服务目录未完整读取，请重试")
-    }
+        .put("detail", "full").put("limit", 1).apply { environment?.let { put("environmentId", it) } }
+    suspend fun readRegistration(thread: String, read: suspend (JSONObject) -> JSONObject): JSONObject =
+        registration(read(catalogRequest(thread)))
+
     fun registration(result: JSONObject): JSONObject {
+        // The locked Rust status_page filters to a single deduplicated server key
+        // before pagination when serverName and threadId are present.
+        require(result.isNull("nextCursor")) { "精确服务查询返回了异常分页" }
         val values = result.getJSONArray("data")
-        val matches = (0 until values.length()).map { values.getJSONObject(it) }.filter(::matches)
-        require(matches.size == 1) { "工具服务归属无法确认" }
-        return matches.single()
+        require(values.length() == 1) { "工具服务归属无法确认" }
+        return values.getJSONObject(0).also {
+            require(matches(it)) { "工具服务归属无法确认" }
+        }
     }
     private fun matches(item: JSONObject): Boolean = item.optString("name") == server &&
         item.optString("environmentId").takeUnless { item.isNull("environmentId") } == environment

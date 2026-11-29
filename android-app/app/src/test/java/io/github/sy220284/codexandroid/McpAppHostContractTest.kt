@@ -34,23 +34,27 @@ class McpAppHostContractTest {
         assertThrows(IllegalArgumentException::class.java) { host.resourceRequest("thread", "ui://other/view") }
         assertThrows(IllegalArgumentException::class.java) { McpAppHostContract(call("codex_apps")).resourceRequest("thread", "ui://local/view") }
     }
-    @Test fun paginationValidatesEntireCatalogBeforeAuthorizing() = kotlinx.coroutines.runBlocking {
+    @Test fun exactRegistrationRejectsForeignDuplicateAndUnexpectedPagination() = kotlinx.coroutines.runBlocking {
         val host = McpAppHostContract(call())
         val local = JSONObject().put("name", "local").put("tools", JSONObject())
         val result = host.readRegistration("thread") { request ->
-            if (request.isNull("cursor")) JSONObject().put("data", JSONArray()).put("nextCursor", "second")
-            else JSONObject().put("data", JSONArray().put(local)).put("nextCursor", JSONObject.NULL)
+            assertEquals("thread", request.getString("threadId"))
+            assertEquals("local", request.getString("serverName"))
+            assertEquals(1, request.getInt("limit"))
+            assertTrue(request.isNull("cursor"))
+            JSONObject().put("data", JSONArray().put(local)).put("nextCursor", JSONObject.NULL)
         }
         assertEquals("local", result.getString("name"))
-        assertTrue(runCatching {
-            host.readRegistration("thread") { JSONObject().put("data", JSONArray()).put("nextCursor", "loop") }
-        }.isFailure)
-        assertTrue(runCatching {
-            host.readRegistration("thread") { request ->
-                JSONObject().put("data", JSONArray().put(local)).put("nextCursor",
-                    if (request.isNull("cursor")) "second" else JSONObject.NULL)
-            }
-        }.isFailure)
+        for (data in listOf(JSONArray(), JSONArray().put(local).put(local),
+            JSONArray().put(JSONObject().put("name", "other")),
+            JSONArray().put(JSONObject().put("name", "local").put("environmentId", "other")))) {
+            assertTrue(runCatching { host.readRegistration("thread") {
+                JSONObject().put("data", data).put("nextCursor", JSONObject.NULL)
+            } }.isFailure)
+        }
+        assertTrue(runCatching { host.readRegistration("thread") {
+            JSONObject().put("data", JSONArray().put(local)).put("nextCursor", "unexpected")
+        } }.isFailure)
     }
     private fun call(server: String = "local") = JSONObject().put("server", server).put("tool", "start")
         .put("mcpAppUi", JSONObject().put("resourceUri", "ui://local/view"))

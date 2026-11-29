@@ -59,6 +59,7 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
         get() = timelineCompaction.value
         set(value) { timelineCompaction.value = value }
     internal val liveTimelines = ConversationLiveTimeline()
+    internal val timelinePresentation = TimelinePresentationOwner()
     fun loadEarlierTimeline() = loadEarlierHistory()
     private val draftStorage = DraftStorageController(application.applicationContext, viewModelScope)
     internal suspend fun persistComposerDrafts() = draftStorage.persistCurrent()
@@ -121,7 +122,8 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
                 captureTaskOwner()?.let { owner ->
                     AccountLoginRequest(
                         current = { owner.current(this) },
-                        request = { method, params -> owner.request(this, method, params) }
+                        start = { params -> owner.request(this, "account/login/start", params) },
+                        cancel = { params -> owner.request(this, "account/login/cancel", params) }
                     )
                 }
             },
@@ -394,6 +396,7 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
             bridge.status.collect { current ->
                 if (current is EngineStatus.Unavailable) {
                     historyTurnOutcomes = null
+                    timelinePresentation.invalidate()
                     accountLogin.connectionLost()
                 }
                 if (current is EngineStatus.Unavailable) submission.connectionLost()
