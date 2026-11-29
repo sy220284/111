@@ -6,6 +6,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancel
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +55,7 @@ class CodexConnection internal constructor(private val appContext: Context,
     private val ownership = CoreSessionOwnership()
     private val sequence = AtomicLong(1)
     private val waiting = ConcurrentHashMap<Long, CompletableDeferred<JSONObject>>()
+    private val terminalStreams = ConcurrentHashMap<Pair<Long, String>, Channel<JSONObject>>()
     /** Live wire requests, including direct calls from settings, session recovery and terminal. */
     internal val activeRpcRequests = MutableStateFlow<Set<Long>>(emptySet())
     private val userRequestState = MutableStateFlow(0)
@@ -278,7 +281,17 @@ class CodexConnection internal constructor(private val appContext: Context,
                             }
                             enqueue(message)
                         }
-                        RpcEnvelopeKind.Event -> enqueue(message)
+                        RpcEnvelopeKind.Event -> {
+                            val params = if (method == "command/exec/outputDelta") message.optJSONObject("params") else null
+                            val stream = params?.let { terminalStreams[epoch to it.optString("processId")] }
+                            if (params != null && stream != null) {
+                                try {
+                                    RpcEventBuffer.enqueue(stream, params)
+                                } catch (_: ClosedSendChannelException) {
+                                    // The command owner cancelled after the reader found its channel.
+                                }
+                            } else enqueue(message)
+                        }
                     }
                 }
                 if (ownership.owns(epoch)) {
@@ -316,6 +329,26 @@ class CodexConnection internal constructor(private val appContext: Context,
         expectedSession: Long? = null,
         onRequestId: ((Long) -> Unit)? = null
     ): JSONObject = requestForSession(method, params, timeoutMillis, null, sendPermit, expectedSession, onRequestId)
+
+    /** The native command sends every output delta before its exit response.
+     * Drain that command's buffered output before publishing its exit to the caller. */
+    internal suspend fun requestTerminalCommand(
+        params: JSONObject, expectedSession: Long, sendPermit: () -> Boolean,
+        onOutput: suspend (JSONObject) -> Unit
+    ): JSONObject = coroutineScope {
+        val key = expectedSession to params.getString("processId")
+        val stream = Channel<JSONObject>(RpcEventBuffer.CAPACITY)
+        check(terminalStreams.putIfAbsent(key, stream) == null) { "终端命令输出已被接管" }
+        val collector = launch { for (output in stream) onOutput(output) }
+        try {
+            request("command/exec", params, timeoutMillis = null,
+                expectedSession = expectedSession, sendPermit = sendPermit)
+        } finally {
+            terminalStreams.remove(key, stream)
+            stream.close()
+            collector.join()
+        }
+    }
 
     private suspend fun requestForSession(
         method: String, params: JSONObject?, timeoutMillis: Long?, startupEpoch: Long?,

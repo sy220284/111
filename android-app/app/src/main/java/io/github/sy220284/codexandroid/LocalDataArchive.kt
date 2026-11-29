@@ -381,9 +381,9 @@ internal object AppDataTransfer {
         withContext(Dispatchers.IO) { block() }
     }
 
-    suspend fun persistDrafts(block: () -> Unit) {
+    suspend fun persistDrafts(block: suspend () -> Unit) {
         while (!tryBeginMutation()) state.first { !it.busy }
-        try { withContext(Dispatchers.IO) { block() } }
+        try { block() }
         finally { endMutation() }
     }
 
@@ -393,11 +393,11 @@ internal object AppDataTransfer {
         return true
     }
 
-    fun export(context: Context, destination: Uri, drafts: Map<String, ComposerDraft>): Boolean {
+    fun export(context: Context, destination: Uri, persistDrafts: suspend () -> Unit): Boolean {
         if (!beginTransfer("正在导出本机工作数据…")) return false
         scope.launch {
             state.value = try {
-                DraftPersistence.save(context.applicationContext, drafts)
+                persistDrafts()
                 val output = context.contentResolver.openOutputStream(destination)
                     ?: throw IOException("所选位置无法写入")
                 val count = output.use { LocalDataArchive.export(context.applicationContext, it) }

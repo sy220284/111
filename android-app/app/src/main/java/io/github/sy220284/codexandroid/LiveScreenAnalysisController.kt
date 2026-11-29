@@ -215,7 +215,7 @@ internal class LiveScreenAnalysisController(private val vm: CodexViewModel, priv
                         ThreadComposerDrafts.text(drafts, owner, if (old.contains(evidence)) old else
                             listOf(old, evidence).filter { it.isNotBlank() }.joinToString("\n\n"))
                     }
-                    withContext(Dispatchers.IO) { DraftPersistence.save(app, vm.composerDrafts.value) }
+                    vm.persistComposerDrafts()
                     val latest = state.value.takeIf { it.owner == owner && it.revision == current.revision && it.scope == current.scope }
                         ?: resultsByOwner.value[owner] ?: current
                     val updated = latest.copy(results = latest.results.appliedThrough(reviewedCount))

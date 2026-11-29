@@ -9,8 +9,10 @@ import java.io.File
 internal data class DraftRestoreResult(
     val drafts: Map<String, ComposerDraft>,
     val missingImages: Int = 0,
-    val warning: String? = null
+    val recovery: DraftRecovery? = null
 )
+
+internal data class DraftRecovery(val key: String, val raw: String)
 
 internal object DraftPersistence {
     private const val STORE = "codex-unsent-drafts"
@@ -89,13 +91,9 @@ internal object DraftPersistence {
         val decoded = try {
             decode(raw)
         } catch (failure: Exception) {
-            // Keep an untouched local copy before any new save can overwrite it.
-            val backupKey = "drafts-recovery-" + System.currentTimeMillis()
-            check(prefs.edit().putString(backupKey, raw).commit()) {
-                "受损草稿无法备份，保留原始记录"
-            }
-            return DraftRestoreResult(emptyMap(), warning =
-                "发现无法读取的旧草稿，原始记录已保存在本机备份 $backupKey；可通过本地数据导出保留")
+            // Delay the recovery write until the first commit, making backup and replacement atomic.
+            return DraftRestoreResult(emptyMap(), recovery =
+                DraftRecovery("drafts-recovery-" + System.currentTimeMillis(), raw))
         }
         val relocated = linkedMapOf<String, ComposerDraft>()
         for ((id, draft) in decoded) {
@@ -116,10 +114,10 @@ internal object DraftPersistence {
         return resolveStoredImages(LocalImageAttachments.directory(context), relocated)
     }
 
-    fun save(context: Context, drafts: Map<String, ComposerDraft>) {
-        check(context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
-            .edit().putString(KEY, encode(drafts)).commit()) {
-            "本机草稿保存失败，请检查存储空间"
-        }
+    fun save(context: Context, drafts: Map<String, ComposerDraft>, recovery: DraftRecovery? = null) {
+        val editor = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+            .edit().putString(KEY, encode(drafts))
+        if (recovery != null) editor.putString(recovery.key, recovery.raw)
+        check(editor.commit()) { "本机草稿保存失败，请检查存储空间" }
     }
 }

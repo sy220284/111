@@ -1,12 +1,18 @@
 package io.github.sy220284.codexandroid
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.nio.charset.StandardCharsets
 
 class TerminalTranscriptStoreTest {
@@ -57,6 +63,39 @@ class TerminalTranscriptStoreTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun slowExportKeepsItsSnapshotWithoutBlockingTheNextCommand() = runBlocking {
+        val dir = sandbox()
+        try {
+            val logs = TerminalTranscriptStore(dir)
+            logs.begin("first")
+            logs.append("first", "stdout", "FIRST".toByteArray())
+            logs.append("first", "stderr", "FIRST-ERROR".toByteArray())
+            val writeStarted = CompletableDeferred<Unit>()
+            val allowWrite = CountDownLatch(1)
+            val destination = ByteArrayOutputStream()
+            val slowDestination = object : OutputStream() {
+                override fun write(value: Int) {
+                    writeStarted.complete(Unit)
+                    check(allowWrite.await(10, TimeUnit.SECONDS))
+                    destination.write(value)
+                }
+            }
+            val exporting = async { logs.export("first", "cmd", slowDestination) }
+            try {
+                withTimeout(5_000) {
+                    writeStarted.await()
+                    logs.append("first", "stdout", "AFTER-SNAPSHOT".toByteArray())
+                    logs.begin("second")
+                    logs.append("second", "stdout", "SECOND".toByteArray())
+                }
+            } finally { allowWrite.countDown() }
+            exporting.await()
+            assertEquals("命令：cmd\n\n===== 标准输出 =====\nFIRST\n\n===== 错误输出 =====\nFIRST-ERROR",
+                destination.toString("UTF-8"))
+            assertEquals("SECOND", logs.readStdoutBefore("second", visibleTailBytes = 0).text)
+        } finally { dir.deleteRecursively() }
     }
 
     @Test fun historicalStdoutPagesRemainContiguousAcrossUtf8Boundaries() = runBlocking {

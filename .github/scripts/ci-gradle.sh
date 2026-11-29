@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only recover the known Compose plugin lookup failure before tasks execute.
+# Recover a verified Compose lookup failure or an explicit Maven Central dependency rate limit.
 set -euo pipefail
 LOG="$(mktemp)"
 MODULE="$(mktemp)"
@@ -10,19 +10,42 @@ run_gradle() {
   return "$rc"
 }
 if run_gradle "$@"; then exit 0; else STATUS=$?; fi
-VERSION="$(python3 - "$LOG" <<'PY'
+RECOVERY="$(python3 - "$LOG" <<'PY'
 import re, sys
 from pathlib import Path
 log = Path(sys.argv[1]).read_text(errors="replace")
 match = re.search(r"Plugin \[id: 'org\.jetbrains\.kotlin\.plugin\.compose', version: '([0-9][0-9A-Za-z.\-]*)', artifact: 'org\.jetbrains\.kotlin:compose-compiler-gradle-plugin:\1', apply: false\] was not found", log)
-# An unknown plugin is a configuration-stage failure; never rerun actual compilation.
-if match:
-    print(match[1])
+rate_limit = re.search(
+    r"Could not (?:GET|HEAD) 'https://repo\.maven\.apache\.org/maven2/[^'\r\n]+'\.\s*"
+    r">\s*Received status code 429 from server", log)
+verification_or_compile = re.search(r"Dependency verification failed|^e: |Compilation error", log, re.MULTILINE)
+if not verification_or_compile:
+    if rate_limit:
+        print("central-rate-limit")
+    elif match:
+        print(match[1])
 PY
 )"
-if [ -z "$VERSION" ]; then exit "$STATUS"; fi
+if [ -z "$RECOVERY" ]; then exit "$STATUS"; fi
 CENTRAL="https://repo.maven.apache.org/maven2"
 MIRROR="https://maven-central.storage-download.googleapis.com/maven2"
+MIRROR_ARGS=(--init-script "$PWD/android-app/gradle/ci-maven-central.init.gradle" "-Dcodex.ci.mavenCentralMirror=$MIRROR")
+if [ "$RECOVERY" = central-rate-limit ]; then
+  # Every production caller uses strict verification. Never switch sources for a weaker caller.
+  ARGS=("$@")
+  VERIFICATION=""
+  for (( i=0; i<${#ARGS[@]}; i++ )); do
+    case "${ARGS[i]}" in
+      --dependency-verification) VERIFICATION="${ARGS[i+1]:-}" ;;
+      --dependency-verification=*) VERIFICATION="${ARGS[i]#*=}" ;;
+    esac
+  done
+  if [ "$VERIFICATION" != strict ]; then exit "$STATUS"; fi
+  echo "::warning::Maven Central rate-limited dependency resolution; retrying with Google's mirror and unchanged locks and hashes"
+  ./android-app/gradlew "$@" "${MIRROR_ARGS[@]}" --info
+  exit 0
+fi
+VERSION="$RECOVERY"
 MODULE_PATH="org/jetbrains/kotlin/compose-compiler-gradle-plugin/$VERSION/compose-compiler-gradle-plugin-$VERSION.module"
 fetch_module() {
   curl --proto '=https' --proto-redir '=https' --fail --show-error --silent --location \
@@ -34,7 +57,7 @@ if ! PROBE_STATUS="$(fetch_module "$CENTRAL")"; then
   if [ "$PROBE_STATUS" != 429 ]; then exit "$STATUS"; fi
   echo "::warning::Maven Central returned HTTP 429; verifying the same module on Google's Maven Central mirror"
   fetch_module "$MIRROR" >/dev/null
-  RETRY_ARGS=(--init-script "$PWD/android-app/gradle/ci-maven-central.init.gradle" "-Dcodex.ci.mavenCentralMirror=$MIRROR")
+  RETRY_ARGS=("${MIRROR_ARGS[@]}")
 fi
 python3 - "$MODULE" "$VERSION" <<'PY'
 import hashlib, sys

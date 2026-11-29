@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
@@ -76,6 +77,8 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
                         out.use { vm.terminalTranscript.export(target.first, target.second, it) }
                     }
                     exportStatus = "终端日志已保存到所选位置"
+                } catch (cancel: CancellationException) {
+                    throw cancel
                 } catch (failure: Exception) {
                     exportStatus = "终端日志保存失败：" + (failure.message ?: "请检查保存位置")
                 } finally {

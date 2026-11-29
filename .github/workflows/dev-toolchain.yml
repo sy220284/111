@@ -22,7 +22,8 @@ concurrency:
 
 jobs:
   shard-roundtrip:
-    if: github.event_name == 'pull_request'
+    # Keep fixture artifacts separate from real producers.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     name: 工具链真实分片上传与下载回归
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -97,7 +98,7 @@ jobs:
           print(f"已从 GitHub 下载全部 {len(rows)} 个分片，整包校验及离线安装通过")
           PYTHON
   shared:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     name: 777 固定共享产物与工作流检查
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -110,53 +111,104 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          python3 -m unittest discover -s tools/dev -p 'test_host_components.py'
           bash tools/dev/check-ci-toolchain.sh
 
   android:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/prepare-host-toolchain.yml
     with:
       group: android
-      source_sha: ${{ github.sha }}
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
 
   rust:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/prepare-host-toolchain.yml
     with:
       group: rust
-      source_sha: ${{ github.sha }}
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
 
   node:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/prepare-aux-toolchain.yml
     with:
       group: node
-      source_sha: ${{ github.sha }}
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
 
   wheelhouse:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/prepare-aux-toolchain.yml
     with:
       group: wheelhouse
-      source_sha: ${{ github.sha }}
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
 
   emulator:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/prepare-aux-toolchain.yml
     with:
       group: emulator
-      source_sha: ${{ github.sha }}
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
 
   llvm:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/prepare-aux-toolchain.yml
     with:
       group: llvm
-      source_sha: ${{ github.sha }}
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
 
   patcher:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/prepare-aux-toolchain.yml
     with:
       group: patcher
-      source_sha: ${{ github.sha }}
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verified-download:
+    name: 正式工具链远端下载与安装 · ${{ matrix.group }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: [android, rust, node, wheelhouse, emulator, llvm, patcher]
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [android, rust, node, wheelhouse, emulator, llvm, patcher]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 从已验收正式产物下载、校验及安装选定组
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST_GROUP: ${{ matrix.group }}
+          HOST_DESCRIPTOR: ${{ needs[matrix.group].outputs.descriptor }}
+          PRODUCER_RESULT: ${{ needs[matrix.group].result }}
+          PYTHONPATH: tools/dev
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import pathlib
+          from ci_host import consume
+          from host_components import GROUPS, api, selected
+          group = os.environ["HOST_GROUP"]
+          assert os.environ["PRODUCER_RESULT"] == "success", "正式生产未通过：" + group
+          record = json.loads(os.environ["HOST_DESCRIPTOR"])
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "verified-host"
+          sizes = {}
+          for name, artifact_id in record["ids"].items():
+              row = api(f"actions/artifacts/{artifact_id}")
+              assert row["id"] == artifact_id and row["name"] == name
+              sizes[name] = row["size_in_bytes"]
+          print(json.dumps({"group": group, "producer": record["run"], "source": record["source"],
+                            "artifact_bytes": sizes}, ensure_ascii=False))
+          consume(group, record, root)
+          actual = selected(root)
+          assert set(actual) == set(GROUPS[group]), "安装了未选中的组件或缺少组件"
+          assert all(item["head"] == record["source"] for item in actual.values())
+          print(json.dumps({"group": group, "installed": sorted(actual), "total_artifact_bytes": sum(sizes.values())},
+                           ensure_ascii=False))
+          PYTHON
