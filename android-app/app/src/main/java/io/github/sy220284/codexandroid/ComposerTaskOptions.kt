@@ -70,7 +70,7 @@ internal object ComposerModelPolicy {
     }
 
     fun model(catalog: List<JSONObject>, id: String): JSONObject? =
-        catalog.firstOrNull { !it.optBoolean("hidden") &&
+        if (id.isBlank()) null else catalog.firstOrNull { !it.optBoolean("hidden") &&
             (it.optString("id") == id || it.optString("model") == id) }
     fun efforts(catalog: List<JSONObject>, modelId: String): List<String> =
         if (modelId.isBlank()) emptyList() else

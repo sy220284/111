@@ -197,7 +197,8 @@ fun ModelChoiceSurface(vm: CodexViewModel, anchored: Boolean = false, onDismiss:
                             catalogs[row.provider].orEmpty()).effort
                     } else {
                         pending = null
-                        vm.chooseComposerModel(row.provider, row.id)
+                        // Re-selecting the already effective model must preserve inherited effort.
+                        if (row.key != selected?.key) vm.chooseComposerModel(row.provider, row.id)
                     }
                 }
             },

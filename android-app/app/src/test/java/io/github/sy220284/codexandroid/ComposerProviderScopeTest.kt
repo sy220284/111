@@ -210,6 +210,7 @@ class ComposerProviderScopeTest {
                 model("hidden").put("hidden", true), model(""), model("unique", "Unique")),
             "custom" to listOf(model("same", "Same"), JSONObject().put("model", "alias")),
             "empty" to emptyList()))
+        assertNull(ComposerModelPolicy.model(listOf(model("same")), ""))
         assertEquals(listOf("same", "unique", "same", "alias"), rows.map { it.id })
         assertEquals(listOf("openai", "openai", "custom", "custom"), rows.map { it.provider })
         assertEquals(rows.size, rows.map { it.key }.distinct().size)
