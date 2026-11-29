@@ -26,8 +26,8 @@ internal fun AtlasCatalogStatus(
     vm: CodexViewModel, key: String, subject: String, onRefresh: () -> Unit,
     onDiagnostics: (() -> Unit)? = null
 ) {
-    val data by vm.data.collectAsStateWithLifecycle()
-    val errors by vm.errors.collectAsStateWithLifecycle()
+    val data by vm.data.collectEntries(key)
+    val errors by vm.errors.collectEntries(key)
     val loading by vm.loading.collectAsStateWithLifecycle()
     val status by vm.bridge.status.collectAsStateWithLifecycle()
     val stage = CatalogReadPolicy.stage(data[key] != null, status == EngineStatus.Starting,

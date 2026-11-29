@@ -40,13 +40,13 @@ internal fun ExtensionPluginRow(item: JSONObject, installed: Boolean, canOperate
     val name = ExtensionCatalogPolicy.pluginName(item).ifBlank { "未命名插件" }
     val policy = item.optString("installPolicy")
     val available = policy != "NOT_AVAILABLE"
-    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).heightIn(min = 64.dp).clickable(onClick = onDetails),
+    val details: @Composable (Modifier) -> Unit = { detailsModifier ->
+        Row(detailsModifier.heightIn(min = 64.dp).clickable(onClick = onDetails),
             verticalAlignment = Alignment.CenterVertically) {
             CodexIcon(CodexGlyph.Extension, null, tint = Ink.copper, modifier = Modifier.size(24.dp))
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(name, style = MaterialTheme.typography.titleMedium)
                 val state = when {
                     installed && item.opt("enabled") == false -> "已安装 · 已停用"
                     installed -> "已安装"
@@ -54,15 +54,29 @@ internal fun ExtensionPluginRow(item: JSONObject, installed: Boolean, canOperate
                     else -> source
                 }
                 if (state.isNotBlank()) Text(state, color = if (installed) Ink.jade else Ink.muted,
-                    style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    style = MaterialTheme.typography.labelMedium)
             }
             if (installed || !available) CodexIcon(CodexGlyph.ChevronRight, "查看插件详情", tint = Ink.muted)
         }
-        if (!installed && available) {
-            Spacer(Modifier.width(8.dp))
-            CodexSecondaryButton(onClick = onInstall, enabled = canOperate,
-                modifier = Modifier.heightIn(min = 48.dp).testTag("plugin-install-" + item.optString("id"))) {
-                Text("安装", maxLines = 1)
+    }
+    val install: @Composable (Modifier) -> Unit = { installModifier ->
+        CodexSecondaryButton(onClick = onInstall, enabled = canOperate,
+            modifier = installModifier.heightIn(min = 48.dp).testTag("plugin-install-" + item.optString("id"))) {
+            Text("安装")
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        when {
+            installed || !available -> details(Modifier.fillMaxWidth())
+            CodexViewportPolicy.fitsActions(maxWidth.value, codexEffectiveFontScale(), 2, 132f) ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    details(Modifier.weight(1f))
+                    install(Modifier)
+                }
+            else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                details(Modifier.fillMaxWidth())
+                install(Modifier.fillMaxWidth())
             }
         }
     }
