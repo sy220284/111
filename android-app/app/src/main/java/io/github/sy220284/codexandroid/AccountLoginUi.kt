@@ -32,11 +32,12 @@ fun AccountPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     val data by vm.data.collectAsStateWithLifecycle()
     val errors by vm.errors.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
-    val loginBusy by vm.loginBusy.collectAsStateWithLifecycle()
-    val browserUrl by vm.accountLoginUrl.collectAsStateWithLifecycle()
-    val deviceCode by vm.deviceLoginCode.collectAsStateWithLifecycle()
-    val deviceUrl by vm.deviceLoginUrl.collectAsStateWithLifecycle()
-    val loginId by vm.activeLoginId.collectAsStateWithLifecycle()
+    val login by vm.accountLogin.state.collectAsStateWithLifecycle()
+    val loginBusy = login.busy
+    val browserUrl = login.browserUrl
+    val deviceCode = login.deviceCode
+    val deviceUrl = login.deviceUrl
+    val loginId = login.id
     val voiceEpoch by vm.bridge.connectedSession.collectAsStateWithLifecycle()
     val voiceAccountRevision by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
     val payload = data["account"]

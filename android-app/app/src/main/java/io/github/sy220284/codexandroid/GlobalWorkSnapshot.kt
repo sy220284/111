@@ -76,7 +76,7 @@ internal fun CodexViewModel.globalWorkSnapshot(): GlobalWorkSnapshot = GlobalWor
     pendingApprovals = bridge.prompts.value.size,
     dataTransferBusy = AppDataTransfer.state.value.busy,
     inFlightRequests = loading.value.size + bridge.activeRpcRequests.value.size + if (bridge.writing.value) 1 else 0,
-    loginBusy = loginBusy.value,
+    loginBusy = accountLogin.state.value.protected,
     planApprovalBusy = planApprovalBusy.value,
     switchingThread = threadSwitching.value,
     terminalStarting = terminalStarting.value,
@@ -98,7 +98,7 @@ internal fun CodexViewModel.globalWorkChanges(): Flow<GlobalWorkSnapshot> {
     val sources: Array<Flow<Any?>> = arrayOf(
         running, threadExecutions, firstThreadStarting, terminalSession, bridge.prompts,
         AppDataTransfer.state, AppDataTransfer.localMutations, loading, bridge.activeRpcRequests, bridge.writing, bridge.userRpcRequests,
-        loginBusy, planApprovalBusy, threadSwitching, terminalStarting, securitySaveBusy,
+        accountLogin.state, planApprovalBusy, threadSwitching, terminalStarting, securitySaveBusy,
         bridge.status, bridge.retirementBusy, connectionRestarter.busy, realtimeVoiceLease.active, screenShareSession.state, composerContent.mediaAnalysis.state, composerContent.liveScreenAnalysis.state
     )
     return combine(*sources) { globalWorkSnapshot() }.distinctUntilChanged()

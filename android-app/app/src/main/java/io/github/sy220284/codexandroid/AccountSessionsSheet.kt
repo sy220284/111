@@ -27,8 +27,9 @@ fun AccountSessionsSheet(vm: CodexViewModel, onDismiss: () -> Unit) {
     val data by vm.data.collectAsStateWithLifecycle()
     val errors by vm.errors.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
-    val loginBusy by vm.loginBusy.collectAsStateWithLifecycle()
-    val loginId by vm.activeLoginId.collectAsStateWithLifecycle()
+    val login by vm.accountLogin.state.collectAsStateWithLifecycle()
+    val loginBusy = login.busy
+    val loginId = login.id
     val context = LocalContext.current
     val payload = data["accountSessions"]
     val currentSession = payload?.optString("activeSessionId").orEmpty()

@@ -48,8 +48,23 @@ internal class TimelineDeltaBatch(private val first: JSONObject) {
     }
 }
 
-/** Independent thread delta lanes share bounded backpressure. Every non-delta
- * notification and core-epoch transition is an explicit global ordering barrier. */
+/** Only notifications with audited thread ownership enter a per-thread lane.
+ * Unknown, global account/configuration and core-epoch events retain the global barrier. */
+internal object NotificationLane {
+    private val threadMethods = TimelineEventReducer.methods + setOf(
+        "turn/started", "turn/diff/updated", "thread/status/changed",
+        "thread/tokenUsage/updated", "thread/readState/changed",
+        "thread/goal/updated", "thread/goal/cleared", "thread/queue/changed"
+    )
+
+    fun thread(notification: CoreNotification): String? =
+        if (notification.method in threadMethods && !notification.params.isNull("threadId"))
+            notification.params.optString("threadId").takeIf(String::isNotBlank)
+        else null
+}
+
+/** Independent thread event lanes share bounded backpressure. Only global or
+ * unclassified notifications and core-epoch transitions drain all lanes. */
 @OptIn(FlowPreview::class)
 internal suspend fun collectTimelineNotifications(events: Flow<JSONObject>, dispatch: suspend (CoreNotification) -> Unit) = coroutineScope {
     val channel = events.produceIn(this)
@@ -72,7 +87,10 @@ internal suspend fun collectTimelineNotifications(events: Flow<JSONObject>, disp
             epoch = nextEpoch
         }
         if (!TimelineDeltaBatch.accepts(first)) {
-            scheduler.barrier { dispatch(CoreNotification(first)) }
+            val notification = CoreNotification(first)
+            val thread = NotificationLane.thread(notification)
+            if (thread == null) scheduler.barrier { dispatch(notification) }
+            else scheduler.submit(thread) { dispatch(notification) }
             continue
         }
         val batch = TimelineDeltaBatch(first)

@@ -87,6 +87,48 @@ class TimelineNotificationPressureTest {
         assertEquals(listOf("b", "a", "finish"), progress)
     }
 
+    @Test fun otherThreadLifecycleDoesNotWaitForUnrelatedText() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val observed = mutableListOf<String>()
+        val finish = event("turn/completed", JSONObject().put("threadId", "other")
+            .put("turn", JSONObject().put("id", "b").put("status", "completed")))
+        val messages = flow {
+            emit(delta("a", "text"))
+            entered.await()
+            emit(finish)
+            emit(event("account/updated", JSONObject()))
+        }
+        collectTimelineNotifications(messages) { n ->
+            when (n.method) {
+                "item/agentMessage/delta" -> {
+                    entered.complete(Unit)
+                    release.await()
+                    observed += "a"
+                }
+                "turn/completed" -> {
+                    observed += "b finished"
+                    release.complete(Unit)
+                }
+                "account/updated" -> {
+                    assertEquals(listOf("b finished", "a"), observed)
+                    observed += "account"
+                }
+            }
+        }
+        assertEquals(listOf("b finished", "a", "account"), observed)
+    }
+
+    @Test fun unknownNotificationRetainsGlobalBarrierEvenWithThreadId() = runTest {
+        val order = mutableListOf<String>()
+        val unknown = event("future/global", JSONObject().put("threadId", "other"))
+        collectTimelineNotifications(listOf(delta("a", "x"), unknown).asFlow()) { n ->
+            if (n.method == "item/agentMessage/delta") kotlinx.coroutines.yield()
+            order += n.method
+        }
+        assertEquals(listOf("item/agentMessage/delta", "future/global"), order)
+    }
+
     @Test fun epochSwitchDrainsOldThreadBeforeNewThread() = runTest {
         val first = delta("a", "x", 1)
         val second = delta("b", "y", 2).also { it.getJSONObject("params").put("threadId", "other") }

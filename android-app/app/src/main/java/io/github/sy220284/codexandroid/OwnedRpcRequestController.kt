@@ -40,7 +40,7 @@ internal class OwnedRpcRequestController(private val vm: CodexViewModel, private
     ): Unit = with(vm) {
         if (userAction && DataTransferMutationGate.refuse(this, key, method)) return@with
         if (userAction && method in setOf("account/logout", "accountSession/switch") &&
-            (loginBusy.value || activeLoginId.value.isNotBlank() ||
+            (accountLogin.state.value.protected ||
                 "accountLogout" in loading.value || "accountSessionSwitch" in loading.value ||
                 configTransactionBusy.value || securitySaveBusy.value || connectionRestarter.busy.value)) {
             val reason = "已有账号、配置或核心切换操作，请完成当前操作后重试"

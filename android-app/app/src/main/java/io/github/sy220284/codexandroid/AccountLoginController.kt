@@ -1,0 +1,137 @@
+package io.github.sy220284.codexandroid
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/** Immutable login projection. A pending external authorization is still active work. */
+internal data class AccountLoginState(
+    val busy: Boolean = false,
+    val id: String = "",
+    val browserUrl: String = "",
+    val deviceUrl: String = "",
+    val deviceCode: String = ""
+) {
+    val protected: Boolean get() = busy || id.isNotBlank()
+}
+
+/** Narrow request port; the composition root captures the actual connection/account lease. */
+internal class AccountLoginRequest(
+    val current: () -> Boolean,
+    val request: suspend (String, JSONObject) -> JSONObject
+)
+
+/** Main-confined owner of login admission, receipt, completion and invalidation.
+ * Credentials and the actual OAuth lifecycle remain owned by the native core.
+ */
+internal class AccountLoginController(
+    private val scope: CoroutineScope,
+    private val blocked: () -> Boolean,
+    private val acquire: () -> AccountLoginRequest?,
+    private val report: (String?) -> Unit,
+    private val refreshAccount: () -> Unit
+) {
+    private val mutableState = MutableStateFlow(AccountLoginState())
+    val state = mutableState.asStateFlow()
+    private var generation = 0L
+    private var starting = false
+    // The response and notification travel through different native reader paths.
+    // Keep completions received before the start receipt only until that receipt
+    // reveals its actual login ID; never apply an unmatched completion.
+    private val earlyCompletions = mutableMapOf<String, AccountLoginContract.Completion>()
+
+    fun start(type: String) {
+        require(type == "chatgpt" || type == "chatgptDeviceCode")
+        if (state.value.protected || blocked()) {
+            report("已有账号、配置、数据维护或核心切换操作，请完成当前操作后重试")
+            return
+        }
+        val owner = acquire() ?: run {
+            report("运行核心尚未连接")
+            return
+        }
+        val token = ++generation
+        starting = true
+        earlyCompletions.clear()
+        mutableState.value = AccountLoginState(busy = true)
+        scope.launch {
+            try {
+                val response = owner.request("account/login/start", JSONObject().put("type", type))
+                if (token != generation || !owner.current()) return@launch
+                val next = if (type == "chatgptDeviceCode") {
+                    val login = AccountLoginContract.device(response)
+                    AccountLoginState(busy = true, id = login.id, deviceUrl = login.url, deviceCode = login.code)
+                } else {
+                    val login = AccountLoginContract.browser(response)
+                    AccountLoginState(busy = true, id = login.id, browserUrl = login.url)
+                }
+                val completion = earlyCompletions[next.id]
+                if (completion != null) applyCompletion(completion)
+                else {
+                    mutableState.value = next
+                    report(null)
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+                if (token == generation && owner.current()) report(failure.message ?: "无法发起本次登录")
+            } finally {
+                if (token == generation) {
+                    starting = false
+                    earlyCompletions.clear()
+                    mutableState.value = state.value.copy(busy = false)
+                }
+            }
+        }
+    }
+
+    fun cancel() {
+        val snapshot = state.value
+        if (snapshot.id.isBlank() || snapshot.busy) return
+        val owner = acquire() ?: return
+        val token = ++generation
+        mutableState.value = snapshot.copy(busy = true)
+        scope.launch {
+            try {
+                owner.request("account/login/cancel", JSONObject().put("loginId", snapshot.id))
+                if (token == generation && owner.current() && state.value.id == snapshot.id) {
+                    mutableState.value = AccountLoginState(busy = true)
+                    report(null)
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+                if (token == generation && owner.current() && state.value.id == snapshot.id)
+                    report(failure.message ?: "无法取消这次登录")
+            } finally {
+                if (token == generation) mutableState.value = state.value.copy(busy = false)
+            }
+        }
+    }
+
+    fun completed(params: JSONObject) {
+        val id = params.optString("loginId").takeIf { !params.isNull("loginId") && it.isNotBlank() } ?: return
+        val completion = AccountLoginContract.completion(params, id) ?: return
+        if (id == state.value.id) applyCompletion(completion)
+        else if (starting) earlyCompletions[id] = completion
+    }
+
+    private fun applyCompletion(completion: AccountLoginContract.Completion) {
+        // Keep an in-flight start/cancel protected until its RPC actually finishes.
+        mutableState.value = AccountLoginState(busy = state.value.busy)
+        if (completion.success) report(null)
+        else {
+            report(completion.error.ifBlank { "登录未成功，请重新开始授权" })
+            refreshAccount()
+        }
+    }
+
+    fun connectionLost() {
+        generation++
+        starting = false
+        earlyCompletions.clear()
+        mutableState.value = AccountLoginState()
+    }
+}

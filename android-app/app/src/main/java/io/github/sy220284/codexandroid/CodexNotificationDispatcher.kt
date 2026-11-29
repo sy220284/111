@@ -46,19 +46,7 @@ internal object CodexNotificationDispatcher {
             return
         }
         if (method == "account/login/completed") {
-            val result = AccountLoginContract.completion(params, activeLoginId.value)
-            if (result != null) {
-                activeLoginId.value = ""
-                accountLoginUrl.value = ""
-                deviceLoginCode.value = ""
-                deviceLoginUrl.value = ""
-                if (result.success) errors.value = errors.value - "account"
-                else errors.value = errors.value + ("account" to
-                    result.error.ifBlank { "登录未成功，请重新开始授权" })
-                // The locked upstream sends account/updated immediately after
-                // login/completed. That notification owns identity invalidation.
-                if (!result.success) refresh("account", "account/read")
-            }
+            accountLogin.completed(params)
         } else if (method == "account/updated") {
             if (params.optString("reason") == "workspaceRoutingReady") {
                 catalogWarmup.refreshRouting()
@@ -230,7 +218,9 @@ internal object CodexNotificationDispatcher {
             threadId.isNotBlank() && (threadId != activeThread.value || threadId == hydratingThread) -> return
             method == "turn/diff/updated" -> latestDiff.value = params.optString("diff")
         }
-        if (!threadSwitching.value && !running.value && !loadingEarlier.value && !timelineCompacting && method in TimelineEventReducer.methods && timeline.value.size > TimelineWindowStore.COMPACT_AT) {
+        if (threadId == activeThread.value && bridge.isCurrentEvent(message) &&
+            !threadSwitching.value && !running.value && !loadingEarlier.value && !timelineCompacting &&
+            method in TimelineEventReducer.methods && timeline.value.size > TimelineWindowStore.COMPACT_AT) {
             val epoch = timelineEpoch
             val owner = activeThread.value
             val snapshot = timeline.value
@@ -243,6 +233,7 @@ internal object CodexNotificationDispatcher {
                     timeline.value = retained
                 }
             } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
                 errors.value = errors.value + ("timeline" to
                     (failure.message ?: "会话历史无法暂存，当前记录仍保留在内存"))
             } finally { timelineCompacting = false }

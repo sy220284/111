@@ -47,8 +47,9 @@ internal fun AccountVoiceSettings(vm: CodexViewModel, identity: String, epoch: L
     val accountRevision by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
     val data by vm.data.collectEntries("account")
     val loading by vm.loading.collectAsStateWithLifecycle()
-    val loginBusy by vm.loginBusy.collectAsStateWithLifecycle()
-    val loginId by vm.activeLoginId.collectAsStateWithLifecycle()
+    val login by vm.accountLogin.state.collectAsStateWithLifecycle()
+    val loginBusy = login.busy
+    val loginId = login.id
     val transfer by AppDataTransfer.state.collectAsStateWithLifecycle()
     val canOperate = engine == EngineStatus.Connected && session == epoch && accountRevision == revision &&
         data["account"]?.optJSONObject("account")?.toString() == identity &&
@@ -61,8 +62,7 @@ internal fun AccountVoiceSettings(vm: CodexViewModel, identity: String, epoch: L
             vm.catalogWarmup.accountRevision.value == revision &&
             vm.data.value["account"]?.optJSONObject("account")?.toString() == identity &&
             "account" !in vm.loading.value && "accountSessionSwitch" !in vm.loading.value &&
-            !vm.loginBusy.value &&
-            vm.activeLoginId.value.isBlank() && !AppDataTransfer.state.value.busy
+            !vm.accountLogin.state.value.protected && !AppDataTransfer.state.value.busy
 
     fun launchAccountOperation(block: suspend () -> Unit) {
         if (operation.busy || !ownsAccount() || !AccountVoiceSettingsLease.acquire(vm.loading)) return
