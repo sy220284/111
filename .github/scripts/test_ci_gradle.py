@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".github/scripts/ci-gradle.sh"
 
 class GradleResolutionTests(unittest.TestCase):
-    def run_case(self, kind, trusted=True, primary_status="200", mirror_status="200"):
+    def run_case(self, kind, trusted=True, primary_status="200", mirror_status="200", verification="strict", retry_exit="0"):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             app = root / "android-app"
@@ -23,10 +23,18 @@ class GradleResolutionTests(unittest.TestCase):
             gradlew = app / "gradlew"
             gradlew.write_text("""#!/usr/bin/env bash
 printf '%s\\n' "$*" >> calls
-if [[ "$*" == *--refresh-dependencies* || "$*" == *--init-script* ]]; then exit 0; fi
+if [[ "$*" == *--refresh-dependencies* || "$*" == *--init-script* ]]; then exit "$TEST_RETRY_EXIT"; fi
 case "$TEST_KIND" in
 success) exit 0 ;;
 plugin) echo "Plugin [id: 'org.jetbrains.kotlin.plugin.compose', version: '2.4.21', artifact: 'org.jetbrains.kotlin:compose-compiler-gradle-plugin:2.4.21', apply: false] was not found" ;;
+central-rate-limit|other-rate-limit|invalid-dependency)
+  source=https://repo.maven.apache.org/maven2
+  if [[ "$TEST_KIND" == other-rate-limit ]]; then source=https://dl.google.com/dl/android/maven2; fi
+  echo "> Task :app:checkDebugAndroidTestAarMetadata FAILED"
+  echo "   > Could not GET '$source/com/google/errorprone/error_prone_annotations/2.30.0/error_prone_annotations-2.30.0.pom'."
+  echo "      > Received status code 429 from server: Too Many Requests"
+  if [[ "$TEST_KIND" == invalid-dependency ]]; then echo "Dependency verification failed"; fi
+  ;;
 *) echo "Kotlin compilation failed" ;;
 esac
 exit 17
@@ -47,8 +55,8 @@ printf 'reviewed module' > "${@: -1}"
 """)
             curl.chmod(0o755)
             env = {**os.environ, "PATH": str(bin_dir) + ":" + os.environ["PATH"], "TEST_KIND": kind,
-                   "TEST_PRIMARY_STATUS": primary_status, "TEST_MIRROR_STATUS": mirror_status}
-            result = subprocess.run(["bash", str(SCRIPT), "--dependency-verification", "strict", ":app:assembleRelease"], cwd=root, env=env, text=True, capture_output=True)
+                   "TEST_PRIMARY_STATUS": primary_status, "TEST_MIRROR_STATUS": mirror_status, "TEST_RETRY_EXIT": retry_exit}
+            result = subprocess.run(["bash", str(SCRIPT), "--dependency-verification", verification, ":app:assembleRelease"], cwd=root, env=env, text=True, capture_output=True)
             probes = (root / "probes").read_text().splitlines() if (root / "probes").exists() else []
             return result, (root / "calls").read_text().splitlines(), probes
 
@@ -68,6 +76,30 @@ printf 'reviewed module' > "${@: -1}"
         r, calls, _ = self.run_case("compile")
         self.assertEqual(r.returncode, 17)
         self.assertEqual(len(calls), 1)
+
+    def test_mid_build_central_rate_limit_retries_once_with_strict_mirror(self):
+        result, calls, probes = self.run_case("central-rate-limit")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(probes, [])
+        self.assertTrue(calls[1].startswith(calls[0] + " "))
+        self.assertIn("--init-script", calls[1])
+        self.assertIn("-Dcodex.ci.mavenCentralMirror=https://maven-central.storage-download.googleapis.com/maven2", calls[1])
+        self.assertNotIn("--refresh-dependencies", calls[1])
+
+    def test_mirror_failure_is_reported_without_a_second_retry(self):
+        result, calls, _ = self.run_case("central-rate-limit", retry_exit="23")
+        self.assertEqual(result.returncode, 23)
+        self.assertEqual(len(calls), 2)
+
+    def test_no_rate_limit_retry_for_other_source_hash_failure_or_weak_verification(self):
+        for kind, verification in (("other-rate-limit", "strict"), ("invalid-dependency", "strict"),
+                                   ("central-rate-limit", "lenient")):
+            with self.subTest(kind=kind, verification=verification):
+                result, calls, probes = self.run_case(kind, verification=verification)
+                self.assertEqual(result.returncode, 17)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(probes, [])
 
     def test_untrusted_module_refuses_retry(self):
         r, calls, _ = self.run_case("plugin", trusted=False)

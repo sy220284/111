@@ -2,7 +2,10 @@ package io.github.sy220284.codexandroid
 
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -66,13 +69,27 @@ internal class TerminalTaskOperations(
                 vm.terminalStarting.value = false
                 errors.value = errors.value - "terminal"
                 terminalTranscript.begin(id)
-                val result = bridge.request("command/exec", args, timeoutMillis = null, expectedSession = owner.epoch, sendPermit = { owner.current(vm) })
+                val result = bridge.requestTerminalCommand(args, owner.epoch, { owner.current(vm) }) { output ->
+                    val active = terminalSession.value
+                    if (active.processId == id && active.running) {
+                        try {
+                            terminalSession.value = active.append(output)
+                            terminalTranscript.appendNotification(output)
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (failure: Exception) {
+                            terminalSession.value = terminalSession.value.copy(error =
+                                "终端输出无法读取：" + (failure.message ?: "非法输出"))
+                        }
+                    }
+                }
                 terminalTranscript.appendTail(id, result)
                 val active = terminalSession.value
                 // This is the original process receipt, even if the UI account changed.
                 // Keep the actual exit code in its own transcript rather than synthesize failure.
                 if (active.processId == id) terminalSession.value = active.finish(result)
             } catch (failure: Exception) {
+                currentCoroutineContext().ensureActive()
                 val active = terminalSession.value
                 if (active.processId == id && active.running) {
                     terminalSession.value = active.fail(

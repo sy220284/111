@@ -1,16 +1,20 @@
 package io.github.sy220284.codexandroid
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.Base64
 
 /** Immutable window of historical stdout, read on demand from the local transcript. */
@@ -43,8 +47,11 @@ internal class TerminalTranscriptStore(
             try {
                 if (!directory.isDirectory && !directory.mkdirs())
                     throw IOException("无法创建本机终端记录目录")
-                stdout.outputStream().use { }
-                stderr.outputStream().use { }
+                // An active export can still read the previous files through its open handles.
+                Files.deleteIfExists(stdout.toPath())
+                Files.deleteIfExists(stderr.toPath())
+                Files.createFile(stdout.toPath())
+                Files.createFile(stderr.toPath())
                 usedBytes = 0
                 activeProcessId = processId
                 available.value = true
@@ -140,21 +147,60 @@ internal class TerminalTranscriptStore(
         }
     }
 
-    /** Streams the transcript to a user-chosen file without loading it all into RAM. */
+    private class ExportSnapshot(
+        val stdout: FileInputStream, val stdoutBytes: Long,
+        val stderr: FileInputStream, val stderrBytes: Long, val warning: String?
+    ) : java.io.Closeable {
+        override fun close() { stdout.use { stderr.close() } }
+    }
+
+    private fun snapshotForExport(): ExportSnapshot {
+        val out = FileInputStream(stdout)
+        try {
+            val err = FileInputStream(stderr)
+            try {
+                return ExportSnapshot(out, out.channel.size(), err, err.channel.size(), error.value)
+            } catch (failure: Throwable) {
+                err.close()
+                throw failure
+            }
+        } catch (failure: Throwable) {
+            out.close()
+            throw failure
+        }
+    }
+
+    /** Captures a command's current bytes, then writes to the external document without holding the log lock. */
     suspend fun export(processId: String, command: String, output: OutputStream) =
         withContext(Dispatchers.IO) {
-            lock.withLock {
+            val snapshot = lock.withLock {
                 check(available.value && activeProcessId == processId) {
                     "本次命令的终端日志已失效，请返回终端重新核对"
                 }
+                snapshotForExport()
+            }
+            snapshot.use {
+                val context = currentCoroutineContext()
+                val buffer = ByteArray(32 * 1024)
+                fun copy(input: FileInputStream, size: Long) {
+                    var remaining = size
+                    while (remaining > 0) {
+                        context.ensureActive()
+                        val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                        if (count < 0) throw IOException("终端日志读取不完整")
+                        output.write(buffer, 0, count)
+                        remaining -= count
+                    }
+                }
                 output.write(("命令：" + command + "\n\n===== 标准输出 =====\n")
                     .toByteArray(StandardCharsets.UTF_8))
-                stdout.inputStream().use { it.copyTo(output) }
+                copy(snapshot.stdout, snapshot.stdoutBytes)
                 output.write("\n\n===== 错误输出 =====\n".toByteArray(StandardCharsets.UTF_8))
-                stderr.inputStream().use { it.copyTo(output) }
-                if (error.value != null)
-                    output.write(("\n\n[注意：" + error.value + "]\n")
-                        .toByteArray(StandardCharsets.UTF_8))
+                copy(snapshot.stderr, snapshot.stderrBytes)
+                snapshot.warning?.let { warning ->
+                    output.write(("\n\n[注意：" + warning + "]\n").toByteArray(StandardCharsets.UTF_8))
+                }
+                context.ensureActive()
             }
         }
 }

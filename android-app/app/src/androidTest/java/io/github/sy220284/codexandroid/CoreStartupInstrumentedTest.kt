@@ -34,6 +34,30 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class CoreStartupInstrumentedTest {
+    @Test fun damagedDraftIsPreservedWhenNewDraftIsCommitted() = runBlocking<Unit> {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        val testStore = "draft-recovery-test-" + UUID.randomUUID()
+        val context = object : android.content.ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences =
+                app.getSharedPreferences(testStore, mode)
+        }
+        try {
+            val prefs = context.getSharedPreferences("drafts", android.content.Context.MODE_PRIVATE)
+            val damaged = "{损坏的草稿索引"
+            check(prefs.edit().putString("drafts", damaged).commit())
+            val storage = DraftStorageController(context, this)
+            assertEquals(mapOf("drafts" to damaged), prefs.all)
+            storage.drafts.value = mapOf("current" to ComposerDraft(text = "新草稿"))
+            storage.persistCurrent()
+            val recovered = prefs.all.entries.single { it.key.startsWith("drafts-recovery-") }
+            assertEquals(damaged, recovered.value)
+            storage.drafts.value = mapOf("current" to ComposerDraft(text = "继续编辑"))
+            storage.persistCurrent()
+            assertEquals("继续编辑", DraftPersistence.restore(context).drafts.getValue("current").text)
+            assertEquals(damaged, prefs.all[recovered.key])
+        } finally { app.deleteSharedPreferences(testStore) }
+    }
+
     @Test fun nativeFeatureDirectoryAndPersistentSwitchRoundTrip() = runBlocking<Unit> {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
         val config = File(app.filesDir, "codex-home/config.toml")
@@ -499,38 +523,39 @@ class CoreStartupInstrumentedTest {
                 val id = UUID.randomUUID().toString()
                 val ready = CompletableDeferred<Unit>()
                 val resultText = CompletableDeferred<Unit>()
+                val allowFinalOutput = CompletableDeferred<Unit>()
+                val epoch = requireNotNull(bridge.connectedSession.value)
                 var state = TerminalSessionState.start(id, "PTY integration", tty = true)
-                val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-                    bridge.events.collect { message ->
-                        if (message.optString("method") != "command/exec/outputDelta") return@collect
-                        val params = message.optJSONObject("params") ?: return@collect
-                        if (params.optString("processId") != id) return@collect
-                        state = state.append(params)
+                val job = async {
+                    bridge.requestTerminalCommand(TerminalSessionContract.execute(
+                        "if [ -t 0 ]; then printf pty-ready; read value; " +
+                            "printf pty-done; else exit 7; fi",
+                        root.absolutePath, id, tty = true
+                    ), epoch, { true }) { params ->
+                        val updated = state.append(params)
+                        if (updated.stdoutText.contains("pty-done")) {
+                            resultText.complete(Unit)
+                            allowFinalOutput.await()
+                        }
+                        state = updated
                         if (state.stdoutText.contains("pty-ready")) ready.complete(Unit)
-                        if (state.stdoutText.contains("pty-done")) resultText.complete(Unit)
                     }
                 }
                 try {
-                    val job = async(Dispatchers.IO) {
-                        bridge.request("command/exec",
-                            TerminalSessionContract.execute(
-                                "if [ -t 0 ]; then printf pty-ready; read value; " +
-                                    "printf pty-done; else exit 7; fi",
-                                root.absolutePath, id, tty = true
-                            ), timeoutMillis = null)
-                    }
                     withTimeout(20_000L) { ready.await() }
-                    bridge.request("command/exec/resize",
-                        TerminalSessionContract.resize(id, 36, 105))
-                    bridge.request("command/exec/write",
-                        TerminalSessionContract.write(id, "confirmed"))
-                    val result = withTimeout(20_000L) { job.await() }
-                    withTimeout(10_000L) { resultText.await() }
-                    assertEquals("PTY command failed: " + state.stdoutText,
-                        0, result.getInt("exitCode"))
+                    bridge.request("command/exec/resize", TerminalSessionContract.resize(id, 36, 105))
+                    bridge.request("command/exec/write", TerminalSessionContract.write(id, "confirmed"))
+                    withTimeout(20_000L) {
+                        resultText.await()
+                        bridge.activeRpcRequests.first { it.isEmpty() }
+                    }
+                    org.junit.Assert.assertFalse("退出回执不能越过尚未提交的最后一段输出", job.isCompleted)
                 } finally {
-                    collector.cancelAndJoin()
+                    allowFinalOutput.complete(Unit)
                 }
+                val result = withTimeout(20_000L) { job.await() }
+                org.junit.Assert.assertTrue("PTY 输出不完整：" + state.stdoutText, state.stdoutText.contains("pty-done"))
+                assertEquals("PTY command failed: " + state.stdoutText, 0, result.getInt("exitCode"))
             }
         } finally {
             bridge.close()
