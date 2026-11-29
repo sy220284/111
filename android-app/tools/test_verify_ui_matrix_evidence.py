@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from device_matrix import CONFIG, MODES, PROFILES, dimensions, INDEPENDENT_IDS, independent_device, SHARDS, audit_theme
-from verify_ui_matrix_evidence import validate
+from verify_ui_matrix_evidence import validate, FULL_MOTION_STAGES, NAVIGATION_STAGES
+from collections import Counter
 
 class MatrixEvidenceTests(unittest.TestCase):
     def setUp(self):
@@ -46,12 +47,27 @@ class MatrixEvidenceTests(unittest.TestCase):
                 if mode=="baseline":
                     (folder/"ui-motion-exit").write_text("0\n")
                     self.write(folder/"ui-motion-diagnosis.json",{"status":"passed","tests":1})
-                    self.write(folder/"ui-motion-performance.json",{"frames":12,
-                        "frame_ns":[20_000_000]*12,"deadline_ns":[16_666_667]*12,
-                        "listener_dropped":0,"renderer_pipelines":["Pipeline=Skia (OpenGL)"],
-                        "p95_ms":20.0,"very_slow_frames":0})
+                    self.write(folder/"ui-motion-performance.json", self.motion_record())
                     if PROFILES[profile]["self_update"]:
                         self.write(folder/"self-update-open.json",{"status":"passed"})
+    def motion_record(self):
+        markers = [{"time_ns": (i + 1) * 100_000_000, "stage": name}
+                   for i, name in enumerate(FULL_MOTION_STAGES)]
+        n = len(markers)
+        counts = Counter(item["stage"] for item in markers)
+        return {"scenario": "drawer_settings_back_4_rounds", "scenario_completed": True,
+                "long_reply_scroll_anchor_verified": True, "completed_drawer_rounds": 4,
+                "frames": n, "frame_ns": [20_000_000] * n,
+                "deadline_ns": [16_666_667] * n,
+                "intended_vsync_ns": [item["time_ns"] + 1 for item in markers],
+                "stage_starts": markers,
+                "listener_dropped": 0, "renderer_pipelines": ["Pipeline=Skia (OpenGL)"],
+                "p95_ms": 20.0, "very_slow_frames": 0, "refresh_hz": 60.0,
+                "deadline_misses": n,
+                "navigation_stage_metrics": {name: {"frames": count} for name, count in counts.items()},
+                "drawer_open_rounds": [{"round": i + 1, "kind": "first_open" if i == 0 else "reopen",
+                                        "frames": 1, "p95_ms": 20.0} for i in range(4)]}
+
     def write(self,path,obj):
         path.write_text(json.dumps(obj))
     def test_complete_four_mode_matrix(self):
@@ -179,7 +195,7 @@ class MatrixEvidenceTests(unittest.TestCase):
             valid=json.loads(path.read_text())
             for changes in ({"renderer_pipelines":["Pipeline=Skia (Vulkan)"]},
                             {"listener_dropped":1},
-                            {"frame_ns":[200_000_000]*12},
+                            {"frame_ns":[200_000_000]*valid["frames"]},
                             {"p95_ms":121.0},
                             {"very_slow_frames":3}):
                 with self.subTest(changes=changes):
@@ -189,6 +205,49 @@ class MatrixEvidenceTests(unittest.TestCase):
                     self.assertEqual("passed",result["functional_status"])
             self.write(path,valid)
             self.assertEqual(4,self.validate(root,"head")["device_configurations"])
+
+    def test_complete_frame_count_cannot_hide_missing_navigation_or_reading_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d); self.build(root)
+            path = root/"ui-proof-mainstream-baseline/ui-motion-performance.json"
+            valid = self.motion_record()
+            moved = valid["intended_vsync_ns"].copy()
+            moved[len(NAVIGATION_STAGES)] = moved[len(NAVIGATION_STAGES) + 1]
+            for changes, reason in (
+                ({"scenario_completed": False}, "scenario did not complete"),
+                ({"long_reply_scroll_anchor_verified": False}, "scenario did not complete"),
+                ({"completed_drawer_rounds": 3}, "scenario did not complete"),
+                ({"scenario": "isolated_transcript"}, "scenario did not complete"),
+                ({"intended_vsync_ns": moved}, "No rendered frame"),
+                ({"stage_starts": valid["stage_starts"][:-1]}, "stage sequence"),
+                ({"deadline_misses": 0}, "deadline misses"),
+                ({"drawer_open_rounds": valid["drawer_open_rounds"][:-1]}, "drawer opening evidence"),
+                ({"navigation_stage_metrics": {}}, "Stage frame counts"),
+            ):
+                with self.subTest(changes=changes):
+                    self.write(path, dict(valid, **changes))
+                    result = self.validate(root, "head")
+                    self.assertEqual("passed", result["functional_status"])
+                    self.assertEqual("blocked", result["design_review"]["status"])
+                    motion = next(x["motion"] for x in result["observations"]
+                                  if x["profile"] == "mainstream" and x["mode"] == "baseline")
+                    self.assertIn(reason, motion["error"])
+            self.write(path, valid)
+            self.assertEqual("manual_review_required", self.validate(root, "head")["design_review"]["status"])
+
+    def test_offscreen_stream_without_new_frames_remains_a_valid_workload(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d); self.build(root)
+            path = root/"ui-proof-mainstream-baseline/ui-motion-performance.json"
+            valid = self.motion_record()
+            index = FULL_MOTION_STAGES.index("reply_stream_while_reading")
+            for name in ("frame_ns", "deadline_ns", "intended_vsync_ns"):
+                valid[name].pop(index)
+            valid["frames"] -= 1
+            valid["deadline_misses"] -= 1
+            del valid["navigation_stage_metrics"]["reply_stream_while_reading"]
+            self.write(path, valid)
+            self.assertEqual("manual_review_required", self.validate(root, "head")["design_review"]["status"])
 
     def test_matrix_rejects_different_apk_bytes(self):
         with tempfile.TemporaryDirectory() as d:

@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from device_video import DeviceVideoRecorder
 
 ADB_STUB = r'''#!/usr/bin/env python3
@@ -44,11 +45,14 @@ if args[0]=='screenrecord':
   (store/'delayed-clip-started').write_text(str(index))
   time.sleep(.45)
  (store/'pid').write_text(str(os.getpid()))
- end=time.monotonic()+(4 if slow else float(args[2])*.01)
+ hold=os.environ.get('FAKE_ADB_HOLD_CLIP')==str(index)
+ end=time.monotonic()+(10 if hold else 4 if slow else float(args[2])*.01)
  while not quitting and time.monotonic()<end:time.sleep(.025)
  dest.write_bytes(b'\0\0\0\x18ftypisom'+b'0'*1024)
  (store/'pid').unlink(missing_ok=True)
- sys.exit(130 if quitting and os.environ.get('FAKE_ADB_STOP_EXIT130')=='1' else 0)
+ code=130 if quitting and os.environ.get('FAKE_ADB_STOP_EXIT130')=='1' else 0
+ if quitting:(store/'controlled-stop').write_text(f'{index}:{code}')
+ sys.exit(code)
 if args[0]=='pull':
  if os.environ.get('FAKE_ADB_FAIL_PULL')=='1':
   sys.stderr.write('simulated interrupted transfer')
@@ -63,35 +67,40 @@ class VideoTest(unittest.TestCase):
         adb=root/'adb'
         adb.write_text(ADB_STUB)
         adb.chmod(0o755)
-        os.environ['FAKE_ADB_STORE']=str(root/'remote')
+        environment = patch.dict(os.environ, {"FAKE_ADB_STORE": str(root/'remote')})
+        environment.start()
+        self.addCleanup(environment.stop)
         return DeviceVideoRecorder(root/'videos','main-tour',adb=str(adb),**kwargs)
+
+    def assert_controlled_stop(self, root, clip, code):
+        marker = root/'remote'/'controlled-stop'
+        self.assertTrue(marker.is_file(), 'The remote recorder must actually receive SIGINT')
+        self.assertEqual(marker.read_text(), f'{clip}:{code}')
 
     def test_early_stop_finalizes_mp4(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)
             rec=self.setup_recorder(root)
-            rec.start()
-            time.sleep(.1)
-            receipt=rec.stop()
-            self.assertEqual(len(receipt['clips']),1)
+            with patch.dict(os.environ, {"FAKE_ADB_HOLD_CLIP": "1"}):
+                rec.start()
+                receipt=rec.stop()
+            self.assert_controlled_stop(root, 1, 0)
+            self.assertEqual([x['file'] for x in receipt['clips']], ['part-001.mp4'])
             self.assertTrue((root/'videos'/'part-001.mp4').exists())
 
     def test_controlled_sigint_130_still_preserves_valid_mp4(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             rec = self.setup_recorder(root)
-            os.environ['FAKE_ADB_STOP_EXIT130'] = '1'
-            try:
+            with patch.dict(os.environ, {"FAKE_ADB_STOP_EXIT130": "1", "FAKE_ADB_HOLD_CLIP": "1"}):
                 rec.start()
-                time.sleep(.1)
                 receipt = rec.stop()
-                self.assertEqual(receipt['errors'], [])
-                self.assertEqual(len(receipt['clips']), 1)
-                self.assertTrue((root / 'videos' / 'part-001.mp4').exists())
-                self.assertEqual(receipt['clips'][0]['sha256'],
-                                 hashlib.sha256((root / 'videos' / 'part-001.mp4').read_bytes()).hexdigest())
-            finally:
-                os.environ.pop('FAKE_ADB_STOP_EXIT130', None)
+            self.assert_controlled_stop(root, 1, 130)
+            self.assertEqual(receipt['errors'], [])
+            self.assertEqual([x['file'] for x in receipt['clips']], ['part-001.mp4'])
+            self.assertTrue((root / 'videos' / 'part-001.mp4').exists())
+            self.assertEqual(receipt['clips'][0]['sha256'],
+                             hashlib.sha256((root / 'videos' / 'part-001.mp4').read_bytes()).hexdigest())
 
     def test_unexpected_adb_exit_130_remains_a_failure(self):
         with tempfile.TemporaryDirectory() as d:
@@ -127,7 +136,9 @@ class VideoTest(unittest.TestCase):
                 self.assertTrue(remote_pid.exists(), 'Third screenrecord should be recording')
                 self.assertGreater(remote_pid.stat().st_mtime_ns, marker.stat().st_mtime_ns)
                 receipt=rec.stop()
-                self.assertGreaterEqual(len(receipt['clips']),3)
+                self.assert_controlled_stop(root, 3, 0)
+                self.assertEqual([x['file'] for x in receipt['clips']],
+                                 ['part-001.mp4', 'part-002.mp4', 'part-003.mp4'])
                 self.assertTrue(all((root/'videos'/x['file']).exists() for x in receipt['clips']))
                 self.assertEqual(json.loads((root/'videos'/'manifest.json').read_text())['name'],'main-tour')
             finally:
@@ -149,7 +160,8 @@ class VideoTest(unittest.TestCase):
                 started = time.monotonic()
                 receipt = rec.stop()
                 self.assertLess(time.monotonic() - started, 2)
-                self.assertGreaterEqual(len(receipt['clips']), 2)
+                self.assert_controlled_stop(root, 2, 0)
+                self.assertEqual([x['file'] for x in receipt['clips']], ['part-001.mp4', 'part-002.mp4'])
                 self.assertEqual(receipt['errors'], [])
             finally:
                 os.environ.pop('FAKE_ADB_DELAY_CLIP', None)
@@ -158,17 +170,17 @@ class VideoTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             rec = self.setup_recorder(root)
-            rec.start()
-            time.sleep(.1)
-            os.environ["FAKE_ADB_FAIL_PULL"] = "1"
-            try:
+            with patch.dict(os.environ, {"FAKE_ADB_HOLD_CLIP": "1", "FAKE_ADB_FAIL_PULL": "1"}):
+                rec.start()
                 with self.assertRaisesRegex(RuntimeError, "无法保存"):
                     rec.stop()
-            finally:
-                os.environ.pop("FAKE_ADB_FAIL_PULL", None)
+            self.assert_controlled_stop(root, 1, 0)
             receipt = json.loads((root / "videos" / "manifest.json").read_text())
             self.assertEqual(len(receipt["unrecovered_device_clips"]), 1)
-            self.assertTrue(list((root / "remote").glob("*.mp4")))
+            unrecovered = receipt["unrecovered_device_clips"][0]
+            self.assertEqual(unrecovered["file"], "part-001.mp4")
+            self.assertEqual(list((root / "remote").glob("*.mp4")),
+                             [root / "remote" / Path(unrecovered["remote"]).name])
             self.assertEqual(receipt["clips"], [])
 
     def test_cli_preserves_video_when_wrapped_test_fails(self):
