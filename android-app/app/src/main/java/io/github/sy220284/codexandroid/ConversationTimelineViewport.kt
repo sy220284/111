@@ -42,7 +42,7 @@ internal fun ConversationTimelineViewport(
     val answerVersions by vm.answerVersions.state.collectAsStateWithLifecycle()
     val reducedMotion by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
     val scroll = rememberLazyListState()
-    var mode by rememberSaveable { mutableStateOf(TimelineViewportPolicy.Mode.Following) }
+    var mode by rememberSaveable { mutableStateOf(ReadingViewportPolicy.Mode.Following) }
     val followTail = mode.followsTail
     var executingScroll by remember { mutableStateOf(false) }
     var userScrolling by remember { mutableStateOf(false) }
@@ -105,7 +105,7 @@ internal fun ConversationTimelineViewport(
                 is DragInteraction.Start -> {
                     dragging = true
                     userScrolling = true
-                    mode = TimelineViewportPolicy.Mode.Reading
+                    mode = ReadingViewportPolicy.Mode.Reading
                     restoreAnchor = false
                     anchorKey = null
                     anchorRowKey = null
@@ -121,8 +121,8 @@ internal fun ConversationTimelineViewport(
     LaunchedEffect(scroll, thread, contextLoading) {
         if (contextLoading) return@LaunchedEffect
         // A directory request cannot survive disposal without its actual heading.
-        if (mode == TimelineViewportPolicy.Mode.Heading && headingRequest == null && headingTarget == null)
-            mode = TimelineViewportPolicy.Mode.Reading
+        if (mode == ReadingViewportPolicy.Mode.Heading && headingRequest == null && headingTarget == null)
+            mode = ReadingViewportPolicy.Mode.Reading
         var pendingFollow = mode.followsTail
         var previousMode = mode
         var previousHeight = 0
@@ -147,9 +147,9 @@ internal fun ConversationTimelineViewport(
             }?.size ?: -1
             val presentation = currentPresentation
             val anchor = anchorKey
-            val direct = if (mode == TimelineViewportPolicy.Mode.Reading && anchor != null)
+            val direct = if (mode == ReadingViewportPolicy.Mode.Reading && anchor != null)
                 presentation?.displayIndex(anchor) ?: -1 else -1
-            val replacement = if (mode == TimelineViewportPolicy.Mode.Reading && anchor != null &&
+            val replacement = if (mode == ReadingViewportPolicy.Mode.Reading && anchor != null &&
                 direct < 0 && presentation != null && !dragging && !scroll.isScrollInProgress) {
                 val logical = ReplyReadingNavigation.replacementIndex(presentation.rows, anchorRowKey ?: anchor)
                 if (logical >= 0) presentation.displayIndex(presentation.rows[logical].key) else -1
@@ -163,7 +163,7 @@ internal fun ConversationTimelineViewport(
                 heading?.let { presentation?.headingIndex(it.rowKey, it.heading) } ?: -1)
         }.collect { sample ->
             val resumed = sample.mode.followsTail && !previousMode.followsTail ||
-                sample.mode == TimelineViewportPolicy.Mode.Returning && previousMode != sample.mode
+                sample.mode == ReadingViewportPolicy.Mode.Returning && previousMode != sample.mode
             previousMode = sample.mode
             val changed = TimelineViewportPolicy.change(lastKnownStepCount, lastKnownTail,
                 sample.logicalCount, sample.tail)
@@ -182,16 +182,16 @@ internal fun ConversationTimelineViewport(
             previousTailSize = sample.tailSize
             previousReceipt = sample.expected
             if (threadChanged) {
-                mode = TimelineViewportPolicy.Mode.Following
+                mode = ReadingViewportPolicy.Mode.Following
                 unreadSteps = 0
                 pendingFollow = true
             }
             // Ignore a queued observation of a scroll that has already ended.
             // Native accessibility/keyboard scrolling also takes reading ownership.
             if (sample.scrolling && scroll.isScrollInProgress && !executingScroll &&
-                (mode == TimelineViewportPolicy.Mode.Following || mode == TimelineViewportPolicy.Mode.Reading)) {
+                (mode == ReadingViewportPolicy.Mode.Following || mode == ReadingViewportPolicy.Mode.Reading)) {
                 userScrolling = true
-                mode = TimelineViewportPolicy.Mode.Reading
+                mode = ReadingViewportPolicy.Mode.Reading
                 restoreAnchor = false
                 anchorKey = null
                 anchorRowKey = null
@@ -208,13 +208,12 @@ internal fun ConversationTimelineViewport(
             }
             if (dragging || scroll.isScrollInProgress) return@collect
             val measured = TimelineViewportPolicy.measuredTargetReady(target, sample.measuredCount, sample.viewportHeight)
-            val atEnd = measured && sample.tailSize >= 0 && !sample.canForward
             when (mode) {
-                TimelineViewportPolicy.Mode.Reading -> {
+                ReadingViewportPolicy.Mode.Reading -> {
                     if (userScrolling) {
                         userScrolling = false
-                        if (atEnd) {
-                            mode = TimelineViewportPolicy.Mode.Following
+                        if (ReadingViewportPolicy.resumesFollowing(true, measured && sample.tailSize >= 0, sample.canForward)) {
+                            mode = ReadingViewportPolicy.Mode.Following
                             unreadSteps = 0
                             return@collect
                         }
@@ -227,7 +226,7 @@ internal fun ConversationTimelineViewport(
                         if (row != null) {
                             execute { scroll.scrollToItem(replacement + if (sample.older) 1 else 0,
                                 anchorOffset.coerceAtLeast(0)) }
-                            if (mode == TimelineViewportPolicy.Mode.Reading && !userScrolling) {
+                            if (mode == ReadingViewportPolicy.Mode.Reading && !userScrolling) {
                                 anchorKey = row.key
                                 anchorRowKey = row.row.key
                                 restoreAnchor = false
@@ -247,40 +246,40 @@ internal fun ConversationTimelineViewport(
                         }
                     }
                 }
-                TimelineViewportPolicy.Mode.Heading -> {
+                ReadingViewportPolicy.Mode.Heading -> {
                     val heading = sample.heading
                     if (heading != null && sample.headingIndex >= 0 && measured) {
                         execute { scroll.scrollToItem(sample.headingIndex + if (sample.older) 1 else 0) }
-                        if (mode == TimelineViewportPolicy.Mode.Heading && headingRequest == heading) {
+                        if (mode == ReadingViewportPolicy.Mode.Heading && headingRequest == heading) {
                             headingRequest = null
                             headingTarget = heading
                         }
                     } else if (heading != null && sample.headingIndex < 0 && measured) {
                         headingRequest = null
-                        mode = TimelineViewportPolicy.Mode.Reading
+                        mode = ReadingViewportPolicy.Mode.Reading
                     }
                 }
-                TimelineViewportPolicy.Mode.Following, TimelineViewportPolicy.Mode.Returning -> {
-                    if (mode == TimelineViewportPolicy.Mode.Returning) pendingFollow = true
+                ReadingViewportPolicy.Mode.Following, ReadingViewportPolicy.Mode.Returning -> {
+                    if (mode == ReadingViewportPolicy.Mode.Returning) pendingFollow = true
                     if (!pendingFollow) return@collect
                     when (TimelineViewportPolicy.followAction(target, sample.measuredCount,
                         sample.viewportHeight, sample.tailSize, sample.canForward)) {
-                        TimelineViewportPolicy.FollowAction.Await -> Unit
-                        TimelineViewportPolicy.FollowAction.RequestTarget, TimelineViewportPolicy.FollowAction.AlignTail -> {
-                            val animate = mode == TimelineViewportPolicy.Mode.Returning && !currentReducedMotion
+                        ReadingViewportPolicy.FollowAction.Await -> Unit
+                        ReadingViewportPolicy.FollowAction.RequestTarget, ReadingViewportPolicy.FollowAction.AlignTail -> {
+                            val animate = mode == ReadingViewportPolicy.Mode.Returning && !currentReducedMotion
                             execute { scroll.scrollToLatest(target, animate) }
                             // Retain follow intent across all later layouts, even
                             // when a final reply replaces text during the movement.
-                            if (mode == TimelineViewportPolicy.Mode.Returning)
-                                mode = TimelineViewportPolicy.Mode.Following
+                            if (mode == ReadingViewportPolicy.Mode.Returning)
+                                mode = ReadingViewportPolicy.Mode.Following
                         }
-                        TimelineViewportPolicy.FollowAction.AtEnd -> {
+                        ReadingViewportPolicy.FollowAction.AtEnd -> {
                             // Matching count/key alone can describe the previous
                             // streaming body. Confirm its actual composed revision.
                             if (sample.expected != null && sample.receipt == sample.expected) {
                                 pendingFollow = false
                                 unreadSteps = 0
-                                mode = TimelineViewportPolicy.Mode.Following
+                                mode = ReadingViewportPolicy.Mode.Following
                             }
                         }
                     }
@@ -368,7 +367,7 @@ internal fun ConversationTimelineViewport(
                     ReplyHeadingNavigation(entry.heading) {
                         if (headingTarget == entry) {
                             headingTarget = null
-                            if (mode == TimelineViewportPolicy.Mode.Heading) mode = TimelineViewportPolicy.Mode.Reading
+                            if (mode == ReadingViewportPolicy.Mode.Heading) mode = ReadingViewportPolicy.Mode.Reading
                         }
                     }
                 }, LocalReplyFileOpen provides openFile) {
@@ -416,14 +415,15 @@ internal fun ConversationTimelineViewport(
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(bottom = 10.dp).heightIn(min = 48.dp)
                     .testTag("timeline-return-latest")
-                    .clickable(enabled = mode != TimelineViewportPolicy.Mode.Returning && !executingScroll) {
+                    .clickable(enabled = mode != ReadingViewportPolicy.Mode.Returning && !executingScroll,
+                        role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "返回最新进度") {
                         headingRequest = null
                         headingTarget = null
                         restoreAnchor = false
                         anchorKey = null
                         anchorRowKey = null
                         userScrolling = false
-                        mode = TimelineViewportPolicy.Mode.Returning
+                        mode = ReadingViewportPolicy.Mode.Returning
                     },
                 shape = RoundedCornerShape(99.dp),
                 color = Ink.canvas,
@@ -451,7 +451,7 @@ internal fun ConversationTimelineViewport(
                         userScrolling = false
                         headingTarget = null
                         headingRequest = entry
-                        mode = TimelineViewportPolicy.Mode.Heading
+                        mode = ReadingViewportPolicy.Mode.Heading
                     }, modifier = Modifier.fillMaxWidth().padding(start = ((entry.level - 1).coerceIn(0, 3) * 8).dp)) {
                         Text(entry.title, Modifier.fillMaxWidth())
                     }
@@ -499,7 +499,7 @@ private data class TimelineTailReceipt(val key: String, val row: TimelineDisplay
 
 private data class TimelineRenderTarget(
     val count: Int, val logicalCount: Int, val tail: TimelineItem?, val older: Boolean, val viewportHeight: Int,
-    val measuredCount: Int, val scrolling: Boolean, val mode: TimelineViewportPolicy.Mode,
+    val measuredCount: Int, val scrolling: Boolean, val mode: ReadingViewportPolicy.Mode,
     val expected: TimelineTailReceipt?, val tailSize: Int, val canForward: Boolean,
     val receipt: TimelineTailReceipt?, val firstKey: String?, val firstOffset: Int,
     val anchor: String?, val directAnchor: Int, val replacementAnchor: Int, val restore: Boolean,

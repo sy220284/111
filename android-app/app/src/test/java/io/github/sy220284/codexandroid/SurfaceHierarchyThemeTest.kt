@@ -8,12 +8,12 @@ import org.junit.Test
 
 class SurfaceHierarchyThemeTest {
     private fun inTheme(dark: Boolean, check: () -> Unit) {
-        val original = UiPreferences.darkMode.value
+        val original = UiPreferences.themeMode.value
         try {
-            UiPreferences.darkMode.value = dark
+            UiPreferences.setThemeMode(if (dark) UiThemeMode.Dark else UiThemeMode.Light)
             check()
         } finally {
-            UiPreferences.darkMode.value = original
+            UiPreferences.setThemeMode(original)
         }
     }
 

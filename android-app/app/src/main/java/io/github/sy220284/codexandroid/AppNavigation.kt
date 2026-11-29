@@ -572,7 +572,7 @@ private fun Sidebar(
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)
                 .testTag("sidebar-project-context")
-                .clickable { onSelect("files") },
+                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "打开当前项目") { onSelect("files") },
             shape = RoundedCornerShape(14.dp),
             color = Ink.elevated
         ) {
@@ -622,7 +622,8 @@ private fun Sidebar(
         }
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .clickable {
+                .clickable(role = androidx.compose.ui.semantics.Role.Button,
+                    onClickLabel = if (canReconnect) "重新连接" else "查看运行状态") {
                     if (canReconnect) vm.connectionRestarter.reconnect()
                     else onSelect("status")
                 }.padding(horizontal = 12.dp),

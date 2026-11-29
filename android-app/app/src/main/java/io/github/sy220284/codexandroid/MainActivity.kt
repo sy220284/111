@@ -24,7 +24,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 
 class MainActivity : ComponentActivity() {
@@ -72,6 +71,7 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.IO) {
                     (application as CodexApplication).prepareWorkspace()
                 }
+                // Pending data restore runs in prepareWorkspace before preferences are opened.
                 UiPreferences.initialize(applicationContext)
                 workspaceReady = true
             } catch (cancel: kotlinx.coroutines.CancellationException) {
@@ -118,29 +118,26 @@ class MainActivity : ComponentActivity() {
         (application as CodexApplication).pendingDeepLink.value = id
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        UiPreferences.updateSystemTheme(newConfig)
+    }
+
+    private fun applySystemBarTheme(dark: Boolean) {
+        val transparent = android.graphics.Color.TRANSPARENT
+        val style = if (dark) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, transparent)
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         acceptDeepLink(intent)
+        UiPreferences.updateSystemTheme(resources.configuration)
         refreshWorkspaceAccess()
-        // 典雅白界面使用深色系统图标，状态栏与导航栏保持透明白底。
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
-        )
+        applySystemBarTheme(UiPreferences.darkMode.value)
         setContent {
-            val dark by UiPreferences.darkMode.collectAsStateWithLifecycle()
-            LaunchedEffect(dark) {
-                enableEdgeToEdge(
-                    statusBarStyle = if (dark)
-                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-                    else SystemBarStyle.light(android.graphics.Color.TRANSPARENT,
-                        android.graphics.Color.TRANSPARENT),
-                    navigationBarStyle = if (dark)
-                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-                    else SystemBarStyle.light(android.graphics.Color.TRANSPARENT,
-                        android.graphics.Color.TRANSPARENT)
-                )
-            }
+            val dark by UiPreferences.darkMode
+            LaunchedEffect(dark) { applySystemBarTheme(dark) }
             CodexTheme {
                 if (authorized && workspaceReady) CodexShell(model)
                 else Surface(Modifier.fillMaxSize()) {

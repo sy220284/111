@@ -10,6 +10,24 @@ import org.json.JSONObject
 
 /** Conversation commands execute on their captured thread with foreground protection. */
 internal class ConversationActionController(private val vm: CodexViewModel) {
+    private fun owns(scope: ConversationReadScope): Boolean =
+        vm.activeThread.value == scope.thread &&
+            vm.catalogWarmup.accountRevision.value == scope.account &&
+            vm.bridge.connectedSession.value == scope.session
+
+    fun refreshComposerThread(scope: ConversationReadScope) {
+        if (!owns(scope) || vm.running.value || vm.threadSwitching.value ||
+            vm.bridge.status.value != EngineStatus.Connected) return
+        vm.refresh("composerThread:${scope.thread}", "thread/read", JSONObject().put("threadId", scope.thread))
+    }
+
+    fun refreshTaskPanels(scope: ConversationReadScope) {
+        if (!owns(scope)) return
+        vm.refresh("goal:${scope.thread}", "thread/goal/get", JSONObject().put("threadId", scope.thread))
+        vm.refresh("queue:${scope.thread}", "thread/queue/list",
+            JSONObject().put("threadId", scope.thread).put("limit", 100))
+    }
+
     private suspend fun withContextMediaHistory(root: File, clientId: String?): List<String> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { MediaHistoryStore.read(root, clientId) }
 

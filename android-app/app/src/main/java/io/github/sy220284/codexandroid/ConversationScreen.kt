@@ -132,19 +132,14 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     }
     val mediaRoute = MediaRoutePolicy.decide(availableModels, shownModel,
         mediaRequirements?.getOrNull().orEmpty())
-    val accountRevision by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
-    val coreSession by vm.bridge.connectedSession.collectAsStateWithLifecycle()
-    LaunchedEffect(thread, busy, status, switching, accountRevision, coreSession) {
-        if (thread != null && !busy && !switching && status == EngineStatus.Connected)
-            vm.refresh("composerThread:$thread", "thread/read", JSONObject().put("threadId", thread))
+    val readScope = ConversationReadScope.create(thread, previewAccountRevision, previewEpoch)
+    val readyRead = readScope?.takeIf { !busy && !switching && status == EngineStatus.Connected }
+    LaunchedEffect(readyRead) {
+        readyRead?.let(vm.conversationActions::refreshComposerThread)
     }
     val diffSummary by rememberDiffSummary(latestDiff)
-    LaunchedEffect(thread, accountRevision, coreSession) {
-        if (thread != null && coreSession != null) {
-            vm.refresh("goal:$thread", "thread/goal/get", JSONObject().put("threadId", thread))
-            vm.refresh("queue:$thread", "thread/queue/list",
-                JSONObject().put("threadId", thread).put("limit", 100))
-        }
+    LaunchedEffect(readScope) {
+        readScope?.let(vm.conversationActions::refreshTaskPanels)
     }
     val planApprovalBusy by vm.planApprovalBusy.collectAsStateWithLifecycle()
     var confirmPlan by remember(thread) { mutableStateOf(false) }
@@ -173,11 +168,10 @@ internal fun ConversationPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     } ?: MediaAnalysisController.State()
     var mediaChoice by remember(draftOwner, mediaModel, previewAccountRevision, previewEpoch) { mutableStateOf<Triple<String, MediaAnalysisMode, Boolean>?>(null) }
     var reviewMedia by remember(draftOwner, mediaModel, previewAccountRevision, previewEpoch) { mutableStateOf(false) }
-    LaunchedEffect(draftOwner, analysisModel, selectedModel, previewAccountRevision, previewEpoch, status, busy) {
-        if (!busy && status == EngineStatus.Connected) {
-            vm.composerContent.mediaAnalysis.restore(draftOwner, analysisModel)
-            vm.composerContent.liveScreenAnalysis.restore(draftOwner, analysisModel)
-        }
+    val restoreAnalysis = if (!busy && status == EngineStatus.Connected && previewEpoch != null)
+        ComposerAnalysisReadScope(draftOwner, analysisModel, selectedModel, previewAccountRevision, previewEpoch!!) else null
+    LaunchedEffect(restoreAnalysis) {
+        restoreAnalysis?.let { vm.composerContent.restoreAnalysis(it) }
     }
     val screenConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         vm.composerContent.finishScreenShare(if (result.resultCode == android.app.Activity.RESULT_OK) result.data else null)

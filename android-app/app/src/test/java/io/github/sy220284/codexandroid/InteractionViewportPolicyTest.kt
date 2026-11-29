@@ -12,10 +12,10 @@ class InteractionViewportPolicyTest {
             assertFalse(animateReturn(30, 6, 100000))
             assertFalse(animateReturn(-1, 0, 0))
             assertFalse(animateReturn(32, 6, 32))
-            assertTrue(TimelineViewportPolicy.Mode.Following.followsTail)
-            assertTrue(TimelineViewportPolicy.Mode.Returning.followsTail)
-            assertFalse(TimelineViewportPolicy.Mode.Reading.followsTail)
-            assertFalse(TimelineViewportPolicy.Mode.Heading.followsTail)
+            assertTrue(ReadingViewportPolicy.Mode.Following.followsTail)
+            assertTrue(ReadingViewportPolicy.Mode.Returning.followsTail)
+            assertFalse(ReadingViewportPolicy.Mode.Reading.followsTail)
+            assertFalse(ReadingViewportPolicy.Mode.Heading.followsTail)
         }
     }
 
@@ -38,15 +38,15 @@ class InteractionViewportPolicyTest {
 
     @Test fun initialTailFollowWaitsForMeasurementAndConfirmsActualEnd() {
         with(TimelineViewportPolicy) {
-            assertEquals(TimelineViewportPolicy.FollowAction.Await, followAction(32, 0, 0, -1, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.RequestTarget, followAction(32, 33, 640, -1, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.AlignTail, followAction(32, 33, 640, 180, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.AtEnd, followAction(32, 33, 640, 180, false))
+            assertEquals(ReadingViewportPolicy.FollowAction.Await, followAction(32, 0, 0, -1, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.RequestTarget, followAction(32, 33, 640, -1, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.AlignTail, followAction(32, 33, 640, 180, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.AtEnd, followAction(32, 33, 640, 180, false))
             // A later update can extend the same tail or add rows. Follow remains pending.
-            assertEquals(TimelineViewportPolicy.FollowAction.AlignTail, followAction(32, 33, 640, 260, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.Await, followAction(33, 33, 640, -1, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.RequestTarget, followAction(33, 34, 640, -1, true))
-            assertEquals(TimelineViewportPolicy.FollowAction.AtEnd, followAction(33, 34, 640, 140, false))
+            assertEquals(ReadingViewportPolicy.FollowAction.AlignTail, followAction(32, 33, 640, 260, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.Await, followAction(33, 33, 640, -1, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.RequestTarget, followAction(33, 34, 640, -1, true))
+            assertEquals(ReadingViewportPolicy.FollowAction.AtEnd, followAction(33, 34, 640, 140, false))
         }
     }
 

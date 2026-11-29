@@ -11,7 +11,7 @@ internal fun applyAuditTheme() {
     val theme = InstrumentationRegistry.getArguments().getString("auditTheme") ?: return
     require(theme == "light" || theme == "dark") { "未知验收主题：$theme" }
     InstrumentationRegistry.getInstrumentation().runOnMainSync {
-        UiPreferences.setDarkMode(theme == "dark")
+        UiPreferences.setThemeMode(if (theme == "dark") UiThemeMode.Dark else UiThemeMode.Light)
     }
 }
 

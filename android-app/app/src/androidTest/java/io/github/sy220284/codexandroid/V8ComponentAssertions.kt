@@ -57,12 +57,12 @@ internal fun assertV8ThemeContrast(rule: ComposeContentTestRule) {
         val y = b.luminance()
         return (maxOf(x, y) + .05f) / (minOf(x, y) + .05f)
     }
-    val original = UiPreferences.darkMode.value
+    val original = UiPreferences.themeMode.value
     try {
         rule.setContent { CodexTheme { Text("主题对比度") } }
         for (dark in listOf(false, true)) {
             rule.runOnIdle {
-                UiPreferences.setDarkMode(dark)
+                UiPreferences.setThemeMode(if (dark) UiThemeMode.Dark else UiThemeMode.Light)
                 for (background in listOf(Ink.canvas, Ink.panel, Ink.recessed, Ink.elevated)) {
                     assertTrue("控件边界：dark=$dark", contrast(Ink.controlBorder, background) >= 3f)
                     assertTrue("正文：dark=$dark", contrast(Ink.parchment, background) >= 4.5f)
@@ -71,7 +71,7 @@ internal fun assertV8ThemeContrast(rule: ComposeContentTestRule) {
             }
         }
     } finally {
-        rule.runOnIdle { UiPreferences.setDarkMode(original) }
+        rule.runOnIdle { UiPreferences.setThemeMode(original) }
     }
 }
 

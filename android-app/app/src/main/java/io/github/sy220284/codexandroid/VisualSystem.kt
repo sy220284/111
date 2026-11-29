@@ -63,6 +63,23 @@ private object InkDark {
     val red = Color(0xFFFF8C93)
 }
 
+internal data class ThemePreviewPalette(val background: Color, val foreground: Color, val accent: Color)
+
+internal fun themePreviewPalette(dark: Boolean): ThemePreviewPalette =
+    if (dark) ThemePreviewPalette(InkDark.canvas, InkDark.parchment, InkDark.coral)
+    else ThemePreviewPalette(InkLight.canvas, InkLight.parchment, InkLight.coral)
+
+/** Quota artwork keeps the dark well in either theme; outer contrast follows the active theme. */
+internal object QuotaArtworkPalette {
+    val well = Color(0xFF141D2B)
+    val liquidSurface = Color(0xFF535B82)
+    val liquidBody = Color(0xFF858BB7)
+    val liquidHighlight = Color(0xFFC2C8F0)
+    val rim = Color(0xFF8896B5)
+    fun teal(dark: Boolean) = if (dark) Color(0xFF68E9EF) else Color(0xFF087E88)
+    fun track(dark: Boolean) = if (dark) Color(0xFF617287) else Color(0xFF45576B)
+}
+
 /** Terminal surfaces retain dark contrast in both application themes. */
 internal object RuntimeConsolePalette {
     val background get() = InkDark.recessed
@@ -91,7 +108,7 @@ object Ink {
 @Composable
 fun CodexTheme(content: @Composable () -> Unit) {
     val fontScale by UiPreferences.fontScale.collectAsStateWithLifecycle()
-    val darkMode by UiPreferences.darkMode.collectAsStateWithLifecycle()
+    val darkMode by UiPreferences.darkMode
     val scheme = if (darkMode) darkColorScheme(
         primary = Ink.coral,
         onPrimary = Ink.canvas,

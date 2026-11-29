@@ -67,6 +67,11 @@ internal fun FullTextReaderDialog(title: String, text: String,
             val hit = hits.getOrNull(currentMatch) ?: return@LaunchedEffect
             val parts = chunks ?: return@LaunchedEffect
             val index = ReaderTextIndex.chunkIndex(parts, hit)
+            // A search result is an explicit location request, never passive tail following.
+            snapshotFlow {
+                val info = state.layoutInfo
+                ReadingViewportPolicy.canLocate(index, info.totalItemsCount, info.viewportSize.height)
+            }.first { it }
             if (state.layoutInfo.visibleItemsInfo.none { it.index == index } || layouts[index] == null) {
                 state.scrollToItem(index)
             }

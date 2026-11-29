@@ -2,6 +2,7 @@ package io.github.sy220284.codexandroid
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,7 +13,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -30,7 +30,7 @@ fun SettingsHubPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     val data by vm.data.collectEntries("account")
     val isAccountLoaded = data["account"] != null
     val isSignedIn = data["account"]?.optJSONObject("account") != null
-    val darkMode by UiPreferences.darkMode.collectAsStateWithLifecycle()
+    val themeMode by UiPreferences.themeMode
     val groups = remember { NavigationPolicy.featureGroups.map { group ->
         group to group.routes.mapNotNull { id ->
             pages.firstOrNull { it.id == id &&
@@ -110,7 +110,7 @@ fun SettingsHubPage(vm: CodexViewModel, navigate: (String) -> Unit) {
                         "diagnostics" -> if (status == EngineStatus.Connected) "已连接" else "待处理"
                         "environments" -> "本机或其他设备"
                         "models" -> "默认模型与推理偏好"
-                        "appearance" -> if (darkMode) "深色" else "浅色"
+                        "appearance" -> themeMode.label
                         "plugins" -> "安装与管理"
                         "features" -> "常用能力与全部内核功能"
                         "mcp" -> "外部工具连接"
@@ -184,37 +184,27 @@ fun AppearanceInlineControls(focusTarget: String? = null, modifier: Modifier = M
     val softMaterial by UiPreferences.softMaterial.collectAsStateWithLifecycle()
     val lessMotion by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
     val fontScale by UiPreferences.fontScale.collectAsStateWithLifecycle()
-    val darkMode by UiPreferences.darkMode.collectAsStateWithLifecycle()
+    val themeMode by UiPreferences.themeMode
+    val systemDark by UiPreferences.systemDarkMode
     val largeTypography = codexEffectiveFontScale() >= 1.55f
     Column(modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("界面配色", style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(top = 7.dp).bringIntoViewRequester(themeRequester))
-        if (largeTypography) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ThemePreviewCard(
-                    title = "典雅白", background = Color(0xFFFFFFFF),
-                    foreground = Color(0xFF263139), accent = Color(0xFFB94037),
-                    selected = !darkMode, modifier = Modifier.fillMaxWidth()
-                ) { UiPreferences.setDarkMode(false) }
-                ThemePreviewCard(
-                    title = "深色工作台", background = Color(0xFF111A22),
-                    foreground = Color(0xFFF0F2F3), accent = Color(0xFFFF9386),
-                    selected = darkMode, modifier = Modifier.fillMaxWidth()
-                ) { UiPreferences.setDarkMode(true) }
-            }
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ThemePreviewCard(
-                    title = "典雅白", background = Color(0xFFFFFFFF),
-                    foreground = Color(0xFF263139), accent = Color(0xFFB94037),
-                    selected = !darkMode, modifier = Modifier.weight(1f)
-                ) { UiPreferences.setDarkMode(false) }
-                ThemePreviewCard(
-                    title = "深色工作台", background = Color(0xFF111A22),
-                    foreground = Color(0xFFF0F2F3), accent = Color(0xFFFF9386),
-                    selected = darkMode, modifier = Modifier.weight(1f)
-                ) { UiPreferences.setDarkMode(true) }
+        Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            AtlasChoiceRow(UiThemeMode.System.label,
+                if (systemDark) "当前系统：深色" else "当前系统：浅色",
+                selected = themeMode == UiThemeMode.System,
+                onClick = { UiPreferences.setThemeMode(UiThemeMode.System) },
+                modifier = Modifier.testTag("appearance-theme-system"))
+            if (largeTypography) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ExplicitThemeCards(themeMode, Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ExplicitThemeCards(themeMode, Modifier.weight(1f))
+                }
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -261,13 +251,26 @@ fun AppearanceInlineControls(focusTarget: String? = null, modifier: Modifier = M
 }
 
 @Composable
+private fun ExplicitThemeCards(mode: UiThemeMode, modifier: Modifier) {
+    ThemePreviewCard(UiThemeMode.Light.label, themePreviewPalette(false),
+        selected = mode == UiThemeMode.Light, modifier = modifier.testTag("appearance-theme-light")) {
+        UiPreferences.setThemeMode(UiThemeMode.Light)
+    }
+    ThemePreviewCard(UiThemeMode.Dark.label, themePreviewPalette(true),
+        selected = mode == UiThemeMode.Dark, modifier = modifier.testTag("appearance-theme-dark")) {
+        UiPreferences.setThemeMode(UiThemeMode.Dark)
+    }
+}
+
+@Composable
 private fun ThemePreviewCard(
-    title: String, background: Color, foreground: Color, accent: Color,
+    title: String, palette: ThemePreviewPalette,
     selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit
 ) {
+    val (background, foreground, accent) = palette
     Surface(
         modifier = modifier.heightIn(min = 104.dp)
-            .clickable(role = Role.RadioButton, onClick = onClick),
+            .codexSelectable(selected = selected, onClick = onClick),
         shape = RoundedCornerShape(16.dp), color = background,
         border = BorderStroke(if (selected) 2.dp else 1.dp,
             if (selected) accent else foreground.copy(alpha = .24f))
@@ -278,7 +281,7 @@ private fun ThemePreviewCard(
                 Spacer(Modifier.width(6.dp))
                 Text(title, color = foreground, style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.weight(1f))
-                if (selected) CodexIcon(CodexGlyph.TaskComplete, "已选择", tint = accent,
+                if (selected) CodexIcon(CodexGlyph.TaskComplete, null, tint = accent,
                     modifier = Modifier.size(17.dp))
             }
             Box(Modifier.fillMaxWidth(.82f).height(5.dp)

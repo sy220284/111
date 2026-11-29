@@ -131,7 +131,8 @@ internal fun ReplyBranchGraph(rows: List<List<String>>, source: String) {
 
 @Composable
 internal fun ReplyMathLayout(value: ReplyMath, small: Boolean = false) {
-    val font = if (small) 13.sp else 20.sp
+    val scale = MaterialTheme.typography.bodyLarge.fontSize.value / 15f
+    val font = ((if (small) 13 else 20) * scale).sp
     when (value) {
         is ReplyMath.Text -> Text(value.value, fontSize = font)
         is ReplyMath.Sequence -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -149,19 +150,19 @@ internal fun ReplyMathLayout(value: ReplyMath, small: Boolean = false) {
             Column(Modifier.width(IntrinsicSize.Max)) { HorizontalDivider(color = Ink.parchment); ReplyMathLayout(value.value, small) }
         }
         is ReplyMath.Matrix -> Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(value.left, fontSize = (if (small) 26 else 36).sp)
+            Text(value.left, fontSize = ((if (small) 26 else 36) * scale).sp)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 value.rows.forEach { row -> Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     row.forEach { ReplyMathLayout(it, small) }
                 } }
             }
-            Text(value.right, fontSize = (if (small) 26 else 36).sp)
+            Text(value.right, fontSize = ((if (small) 26 else 36) * scale).sp)
         }
         is ReplyMath.Delimited -> Row(verticalAlignment = Alignment.CenterVertically) {
             Text(value.left, fontSize = font); ReplyMathLayout(value.value, small); Text(value.right, fontSize = font)
         }
         is ReplyMath.Accent -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(IntrinsicSize.Max)) {
-            if (value.kind != "underline") Text(when (value.kind) { "vec" -> "→"; "hat" -> "^"; "dot" -> "·"; "ddot" -> "··"; else -> "¯" }, fontSize = 13.sp)
+            if (value.kind != "underline") Text(when (value.kind) { "vec" -> "→"; "hat" -> "^"; "dot" -> "·"; "ddot" -> "··"; else -> "¯" }, fontSize = (13 * scale).sp)
             ReplyMathLayout(value.value, small)
             if (value.kind == "underline") HorizontalDivider(color = Ink.parchment)
         }

@@ -101,35 +101,59 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
     val activeWorkspace by vm.activeWorkspace.collectAsStateWithLifecycle()
     val activeThread by vm.activeThread.collectAsStateWithLifecycle()
     val consoleScroll = key(session.processId) { rememberScrollState() }
-    var followConsoleTail by remember(session.processId) { mutableStateOf(true) }
+    var readingMode by remember(session.processId) { mutableStateOf(ReadingViewportPolicy.Mode.Following) }
     var automaticConsoleScroll by remember(session.processId) { mutableStateOf(false) }
+    var draggingConsole by remember(session.processId) { mutableStateOf(false) }
+    var userScrolledConsole by remember(session.processId) { mutableStateOf(false) }
     LaunchedEffect(consoleScroll, session.processId) {
         consoleScroll.interactionSource.interactions.collect { interaction ->
-            if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start)
-                followConsoleTail = false
+            when (interaction) {
+                is androidx.compose.foundation.interaction.DragInteraction.Start -> {
+                    draggingConsole = true
+                    userScrolledConsole = true
+                    readingMode = ReadingViewportPolicy.Mode.Reading
+                }
+                is androidx.compose.foundation.interaction.DragInteraction.Stop,
+                is androidx.compose.foundation.interaction.DragInteraction.Cancel -> draggingConsole = false
+                else -> Unit
+            }
         }
     }
+    // The measured range is the receipt. Content updates with unchanged geometry
+    // need no movement; new layouts re-enter this same owner automatically.
     LaunchedEffect(consoleScroll, session.processId) {
-        snapshotFlow { Triple(consoleScroll.isScrollInProgress,
-            consoleScroll.value >= consoleScroll.maxValue - 24, automaticConsoleScroll) }
-            .collect { (scrolling, atEnd, automatic) ->
-                if (!scrolling && atEnd && !automatic) followConsoleTail = true
-                else if (scrolling && !automatic && !automaticConsoleScroll) followConsoleTail = false
+        snapshotFlow {
+            ConsoleReadingSample(readingMode, consoleScroll.viewportSize, consoleScroll.maxValue,
+                consoleScroll.canScrollForward, consoleScroll.isScrollInProgress, draggingConsole)
+        }.collect { sample ->
+            if (sample.mode != readingMode) return@collect
+            if (sample.scrolling && consoleScroll.isScrollInProgress && !automaticConsoleScroll &&
+                (readingMode == ReadingViewportPolicy.Mode.Following || readingMode == ReadingViewportPolicy.Mode.Reading)) {
+                userScrolledConsole = true
+                readingMode = ReadingViewportPolicy.Mode.Reading
             }
-    }
-    LaunchedEffect(consoleScroll, session.processId) {
-        snapshotFlow { consoleScroll.maxValue to renderedOutput.value }.collect {
-            if (followConsoleTail) {
-                withFrameNanos { }
-                if (followConsoleTail && consoleScroll.value < consoleScroll.maxValue) {
+            if (sample.dragging || consoleScroll.isScrollInProgress || sample.mode != readingMode) return@collect
+            val ready = ReadingViewportPolicy.measuredScrollRange(sample.viewport, sample.maxValue)
+            if (readingMode == ReadingViewportPolicy.Mode.Reading) {
+                if (userScrolledConsole) {
+                    userScrolledConsole = false
+                    if (ReadingViewportPolicy.resumesFollowing(true, ready, sample.canForward))
+                        readingMode = ReadingViewportPolicy.Mode.Following
+                }
+                return@collect
+            }
+            if (!readingMode.followsTail) return@collect
+            when (ReadingViewportPolicy.followAction(ready, true, sample.canForward)) {
+                ReadingViewportPolicy.FollowAction.Await -> Unit
+                ReadingViewportPolicy.FollowAction.AtEnd -> readingMode = ReadingViewportPolicy.Mode.Following
+                ReadingViewportPolicy.FollowAction.AlignTail, ReadingViewportPolicy.FollowAction.RequestTarget -> {
                     automaticConsoleScroll = true
                     try {
-                        kotlinx.coroutines.coroutineScope {
-                            launch { consoleScroll.scrollTo(consoleScroll.maxValue) }
-                        }
-                    } finally {
-                        automaticConsoleScroll = false
-                    }
+                        // Native user input can cancel the child scroll without cancelling the owner.
+                        kotlinx.coroutines.coroutineScope { launch { consoleScroll.scrollTo(consoleScroll.maxValue) } }
+                    } finally { automaticConsoleScroll = false }
+                    if (readingMode == ReadingViewportPolicy.Mode.Returning && !consoleScroll.canScrollForward)
+                        readingMode = ReadingViewportPolicy.Mode.Following
                 }
             }
         }
@@ -247,6 +271,8 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
                         if (transcriptAvailable && session.outputTruncated && historicalMore) {
                             CodexSecondaryButton(
                                 onClick = {
+                                    userScrolledConsole = false
+                                    readingMode = ReadingViewportPolicy.Mode.Reading
                                     val targetId = session.processId
                                     historicalLoading = true
                                     historicalError = ""
@@ -282,10 +308,18 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
                         if (historicalStdout.isNotBlank()) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically) {
-                                CodexTextAction(onClick = { selectedHistoryPage-- }, enabled = selectedHistoryPage > 0) { Text("较新") }
+                                CodexTextAction(onClick = {
+                                    userScrolledConsole = false
+                                    readingMode = ReadingViewportPolicy.Mode.Reading
+                                    selectedHistoryPage--
+                                }, enabled = selectedHistoryPage > 0) { Text("较新") }
                                 Text("历史段 " + (selectedHistoryPage + 1) + " / " + historicalPages.size,
                                     style = MaterialTheme.typography.labelMedium, color = Ink.muted)
-                                CodexTextAction(onClick = { selectedHistoryPage++ }, enabled = selectedHistoryPage < historicalPages.lastIndex) { Text("较早") }
+                                CodexTextAction(onClick = {
+                                    userScrolledConsole = false
+                                    readingMode = ReadingViewportPolicy.Mode.Reading
+                                    selectedHistoryPage++
+                                }, enabled = selectedHistoryPage < historicalPages.lastIndex) { Text("较早") }
                             }
                             Text("较早的标准输出（本机分页读取）",
                                 style = MaterialTheme.typography.labelMedium, color = Ink.muted)
@@ -348,20 +382,11 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
                 }
             }
         }
-        if (session.processId.isNotEmpty() && !followConsoleTail && consoleScroll.canScrollForward) {
+        if (session.processId.isNotEmpty() && !readingMode.followsTail && consoleScroll.canScrollForward) {
             CodexTextAction(
                 onClick = {
-                    if (!automaticConsoleScroll) {
-                        followConsoleTail = true
-                        automaticConsoleScroll = true
-                        scope.launch {
-                            try {
-                                consoleScroll.scrollTo(consoleScroll.maxValue)
-                            } finally {
-                                automaticConsoleScroll = false
-                            }
-                        }
-                    }
+                    userScrolledConsole = false
+                    readingMode = ReadingViewportPolicy.Mode.Returning
                 },
                 modifier = Modifier.fillMaxWidth().testTag("terminal-return-latest")
             ) { Text("返回最新输出") }
@@ -535,3 +560,6 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
     )
 }
 
+
+private data class ConsoleReadingSample(val mode: ReadingViewportPolicy.Mode,
+    val viewport: Int, val maxValue: Int, val canForward: Boolean, val scrolling: Boolean, val dragging: Boolean)

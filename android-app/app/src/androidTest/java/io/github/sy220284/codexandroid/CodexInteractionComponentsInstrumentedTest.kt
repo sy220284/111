@@ -660,7 +660,7 @@ class CodexInteractionComponentsInstrumentedTest {
         val artwork = listOf(R.drawable.ic_empty_thread, R.drawable.ic_empty_content,
             R.drawable.ic_empty_no_results, R.drawable.ic_empty_request_failed,
             R.drawable.ic_empty_diff, R.drawable.ic_empty_approval, R.drawable.ic_empty_connection)
-        val originalDark = UiPreferences.darkMode.value
+        val originalDark = UiPreferences.themeMode.value
         try {
             rule.setContent {
                 CodexTheme {
@@ -683,7 +683,7 @@ class CodexInteractionComponentsInstrumentedTest {
                 }
             }
             for (dark in listOf(false, true)) {
-                rule.runOnIdle { UiPreferences.setDarkMode(dark) }
+                rule.runOnIdle { UiPreferences.setThemeMode(if (dark) UiThemeMode.Dark else UiThemeMode.Light) }
                 CodexGlyph.entries.chunked(8).forEachIndexed { row, glyphs ->
                     rule.onNodeWithTag("asset-test-list").performScrollToIndex(row)
                     glyphs.forEach { glyph ->
@@ -697,7 +697,7 @@ class CodexInteractionComponentsInstrumentedTest {
                 }
             }
         } finally {
-            rule.runOnIdle { UiPreferences.setDarkMode(originalDark) }
+            rule.runOnIdle { UiPreferences.setThemeMode(originalDark) }
         }
     }
 

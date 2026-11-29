@@ -280,10 +280,52 @@ class UiPopulatedSubpagesInstrumentedTest {
         capture("audit-rtl-200font-bulk-android.png")
     }
 
-    @Test fun darkAppearanceWithSystemDoubleFontRemainsReachable() {
-        val originalDark = UiPreferences.darkMode.value
+    @Test fun themeChoiceUsesRadioSemanticsAndSystemUpdatesActualInk() {
+        val original = UiPreferences.themeMode.value
+        val system = android.content.res.Configuration(
+            InstrumentationRegistry.getInstrumentation().targetContext.resources.configuration)
+        val night = android.content.res.Configuration(system).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        val day = android.content.res.Configuration(system).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                android.content.res.Configuration.UI_MODE_NIGHT_NO
+        }
         try {
-            rule.runOnIdle { UiPreferences.setDarkMode(true) }
+            rule.runOnIdle {
+                UiPreferences.updateSystemTheme(day)
+                UiPreferences.setThemeMode(UiThemeMode.Light)
+            }
+            rule.setContent {
+                CodexTheme {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        AppearanceInlineControls()
+                        androidx.compose.material3.Text(Ink.canvas.toString(), Modifier.testTag("actual-theme-ink"))
+                    }
+                }
+            }
+            rule.onNodeWithTag("appearance-theme-light").assertIsSelected()
+            rule.onNodeWithTag("appearance-theme-system").performScrollTo().performClick().assertIsSelected()
+            rule.runOnIdle { UiPreferences.updateSystemTheme(night) }
+            rule.onNodeWithTag("actual-theme-ink").assertTextEquals(themePreviewPalette(true).background.toString())
+            rule.onNodeWithTag("appearance-theme-light").performScrollTo().performClick().assertIsSelected()
+            rule.onNodeWithTag("actual-theme-ink").assertTextEquals(themePreviewPalette(false).background.toString())
+            rule.runOnIdle { UiPreferences.updateSystemTheme(day) }
+            rule.onNodeWithTag("appearance-theme-dark").performScrollTo().performClick().assertIsSelected()
+            rule.onNodeWithTag("actual-theme-ink").assertTextEquals(themePreviewPalette(true).background.toString())
+        } finally {
+            rule.runOnIdle {
+                UiPreferences.updateSystemTheme(system)
+                UiPreferences.setThemeMode(original)
+            }
+        }
+    }
+
+    @Test fun darkAppearanceWithSystemDoubleFontRemainsReachable() {
+        val originalDark = UiPreferences.themeMode.value
+        try {
+            rule.runOnIdle { UiPreferences.setThemeMode(UiThemeMode.Dark) }
             rule.setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f, fontScale = 2f)) {
                     CodexTheme {
@@ -302,7 +344,7 @@ class UiPopulatedSubpagesInstrumentedTest {
             rule.onNodeWithText("界面配色").performScrollTo().assertIsDisplayed()
             capture("audit-dark-200font-appearance-android.png")
         } finally {
-            rule.runOnIdle { UiPreferences.setDarkMode(originalDark) }
+            rule.runOnIdle { UiPreferences.setThemeMode(originalDark) }
         }
     }
 

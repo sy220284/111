@@ -434,7 +434,8 @@ internal fun SidebarSessionRow(
         tween(CodexMotion.duration(CodexMotion.selection, reduced)), label = "session-selection")
     Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .testTag("sidebar-thread-" + id).semantics { selected = active || checked }
-        .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongPress,
+        .combinedClickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button,
+            onClickLabel = "打开会话", onClick = onClick, onLongClick = onLongPress,
             onLongClickLabel = "管理会话"), shape = RoundedCornerShape(10.dp), color = color) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {

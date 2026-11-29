@@ -9,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -77,20 +76,18 @@ internal fun SidebarQuotaButton(snapshot: JSONObject?, stale: Boolean, loading: 
 @Composable
 private fun SidebarQuotaArtwork(quota: SidebarQuota) {
     val reduced by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
-    val dark by UiPreferences.darkMode.collectAsStateWithLifecycle()
+    val dark by UiPreferences.darkMode
     val weekly by animateFloatAsState(quota.weekly ?: 0f,
         tween(CodexMotion.duration(CodexMotion.success, reduced)), label = "weekly-quota")
     val short by animateFloatAsState(quota.fiveHours ?: 0f,
         tween(CodexMotion.duration(CodexMotion.success, reduced)), label = "five-hour-quota")
-    // Cool glass palette: a midnight-blue well, muted lavender liquid and ice-cyan ring.
-    // Keep the miniature dial dark in both themes; use a darker cyan on light surfaces.
-    val well = Color(0xFF141D2B)
-    val liquidSurface = Color(0xFF535B82)
-    val liquidBody = Color(0xFF858BB7)
-    val liquidHighlight = Color(0xFFC2C8F0)
-    val teal = if (dark) Color(0xFF68E9EF) else Color(0xFF087E88)
-    val track = if (dark) Color(0xFF617287) else Color(0xFF45576B)
-    val rim = Color(0xFF8896B5)
+    val well = QuotaArtworkPalette.well
+    val liquidSurface = QuotaArtworkPalette.liquidSurface
+    val liquidBody = QuotaArtworkPalette.liquidBody
+    val liquidHighlight = QuotaArtworkPalette.liquidHighlight
+    val teal = QuotaArtworkPalette.teal(dark)
+    val track = QuotaArtworkPalette.track(dark)
+    val rim = QuotaArtworkPalette.rim
     Canvas(Modifier.size(24.dp)) {
         val stroke = 2.dp.toPx()
         val outer = size.minDimension / 2f - stroke / 2f

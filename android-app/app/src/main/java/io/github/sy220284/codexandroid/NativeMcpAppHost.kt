@@ -128,7 +128,7 @@ internal fun NativeMcpAppHost(vm: CodexViewModel, thread: String, call: JSONObje
     val currentSession by vm.bridge.connectedSession.collectAsStateWithLifecycle()
     val currentRevision by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
     val currentThread by vm.activeThread.collectAsStateWithLifecycle()
-    val dark by UiPreferences.darkMode.collectAsStateWithLifecycle()
+    val dark by UiPreferences.darkMode
     val theme = if (dark) "dark" else "light"
     var port by remember { mutableStateOf<WebMessagePort?>(null) }
     var web by remember { mutableStateOf<WebView?>(null) }

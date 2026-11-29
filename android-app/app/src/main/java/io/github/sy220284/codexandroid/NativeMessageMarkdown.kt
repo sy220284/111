@@ -412,7 +412,8 @@ private fun MessageTable(block: MessageBlock) {
                             val cell = Modifier.width(cellWidth).then(if (selecting)
                                 Modifier.background(if (selected(index, column)) Ink.border else
                                     if (index == 0) Ink.recessed else Ink.canvas)
-                                    .clickable {
+                                    .clickable(role = androidx.compose.ui.semantics.Role.Button,
+                                        onClickLabel = "选择第 ${index + 1} 行第 ${column + 1} 列") {
                                         if (first == null || last != null) { first = index to column; last = null }
                                         else last = index to column
                                     }.testTag("message-table-cell-$index-$column")

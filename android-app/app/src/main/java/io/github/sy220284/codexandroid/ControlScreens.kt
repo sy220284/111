@@ -31,7 +31,22 @@ object UiPreferences {
     val reducedMotion = MutableStateFlow(false)
     val softMaterial = MutableStateFlow(true)
     val fontScale = MutableStateFlow(1f)
-    val darkMode = MutableStateFlow(false)
+    // One observable snapshot owns the preference and the device configuration.
+    // Ink getters participate in Compose snapshot tracking even when a component
+    // does not consume MaterialTheme directly.
+    private data class ThemeState(val mode: UiThemeMode, val systemDark: Boolean)
+    private val theme = mutableStateOf(ThemeState(UiThemeMode.System, false))
+    val themeMode: State<UiThemeMode> = derivedStateOf { theme.value.mode }
+    val systemDarkMode: State<Boolean> = derivedStateOf { theme.value.systemDark }
+    val darkMode: State<Boolean> = derivedStateOf { theme.value.mode.isDark(theme.value.systemDark) }
+
+    private fun deviceDark(configuration: android.content.res.Configuration): Boolean =
+        (configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+    fun updateSystemTheme(configuration: android.content.res.Configuration) {
+        theme.value = theme.value.copy(systemDark = deviceDark(configuration))
+    }
 
     fun initialize(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -40,7 +55,12 @@ object UiPreferences {
         reducedMotion.value = prefs.getBoolean("reducedMotion", false)
         softMaterial.value = prefs.getBoolean("softMaterial", true)
         fontScale.value = prefs.getFloat("fontScale", 1f).coerceIn(.9f, 1.25f)
-        darkMode.value = prefs.getBoolean("darkMode", false)
+        val legacy = if (prefs.contains("darkMode")) prefs.getBoolean("darkMode", false) else null
+        val mode = UiThemeMode.restore(prefs.getString("themeMode", null), legacy)
+        theme.value = ThemeState(mode, deviceDark(context.resources.configuration))
+        if (legacy != null || !prefs.contains("themeMode")) {
+            prefs.edit().putString("themeMode", mode.name).remove("darkMode").apply()
+        }
     }
     fun setCompact(value: Boolean) {
         compact.value = value
@@ -54,9 +74,9 @@ object UiPreferences {
         softMaterial.value = value
         storage?.edit()?.putBoolean("softMaterial", value)?.apply()
     }
-    fun setDarkMode(value: Boolean) {
-        darkMode.value = value
-        storage?.edit()?.putBoolean("darkMode", value)?.apply()
+    fun setThemeMode(value: UiThemeMode) {
+        theme.value = theme.value.copy(mode = value)
+        storage?.edit()?.putString("themeMode", value.name)?.apply()
     }
     fun setFontScale(value: Float) {
         val selected = value.coerceIn(.9f, 1.25f)
