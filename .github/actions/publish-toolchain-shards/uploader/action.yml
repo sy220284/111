@@ -1,0 +1,8 @@
+name: 上传单个工具链分片
+description: Invoke the pinned official uploader once per part.
+outputs:
+  ids:
+    description: JSON artifact name to immutable ID mapping
+runs:
+  using: node24
+  main: index.js
