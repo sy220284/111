@@ -46,16 +46,11 @@ class CodexViewportPolicyTest {
         assertFalse(CodexViewportPolicy.fitsActions(240f, 1f, 2, 132f))
     }
 
-    @Test fun composerReservesModelAndAllTouchTargetsBeforeReflow() {
-        assertFalse(CodexViewportPolicy.composerModelOwnRow(320f, 1f, 3))
-        assertTrue(CodexViewportPolicy.composerModelOwnRow(320f, 1f, 4))
-        for (width in listOf(240f, 320f, 360f, 393f, 411f, 600f))
-            for (scale in listOf(1f, 1.25f, 1.5f, 2f))
-                for (icons in 2..4) {
-                    val available = width - 48f * icons
-                    assertEquals(available < 132f * maxOf(1f, scale),
-                        CodexViewportPolicy.composerModelOwnRow(width, scale, icons))
-                }
+    @Test fun composerUsesOneIdleLineAndTwoEditingLines() {
+        assertEquals(1, CodexViewportPolicy.composerInputLines(false, false))
+        assertEquals(2, CodexViewportPolicy.composerInputLines(true, false))
+        assertEquals(2, CodexViewportPolicy.composerInputLines(true, true))
+        assertEquals(2, CodexViewportPolicy.composerInputLines(false, true))
     }
 
     @Test fun pageSpacingAndWorkAreaFollowActualHeight() {

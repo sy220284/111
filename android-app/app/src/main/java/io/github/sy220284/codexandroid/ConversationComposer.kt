@@ -45,7 +45,6 @@ internal fun ConversationComposer(
     compactControls: Boolean = false,
     modelLabel: String = "",
     modeLabel: String = "default",
-    effortLabel: String = "",
     optionsEnabled: Boolean = true,
     modelOptionsEnabled: Boolean = optionsEnabled,
     onModel: () -> Unit = {},
@@ -63,14 +62,14 @@ internal fun ConversationComposer(
     addMenu: (@Composable () -> Unit)? = null,
     modelMenu: (@Composable () -> Unit)? = null,
     modeMenu: (@Composable () -> Unit)? = null,
-    taskMenu: (@Composable () -> Unit)? = null,
-    providerLabel: String = ""
+    taskMenu: (@Composable () -> Unit)? = null
 ) {
     val reduceMotion by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var expandedEditor by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
+    val inputLines = CodexViewportPolicy.composerInputLines(inputFocused, draft.isNotEmpty())
     val outline by animateColorAsState(
         targetValue = if (inputFocused) Ink.parchment.copy(alpha = .36f) else Ink.controlBorder,
         animationSpec = tween(CodexMotion.duration(CodexMotion.selection, reduceMotion)),
@@ -104,58 +103,10 @@ internal fun ConversationComposer(
             vertical = if (compactControls) 3.dp else 5.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
             attachmentContent?.invoke()
-            Row(Modifier.fillMaxWidth().padding(start = 9.dp, end = 5.dp, top = 5.dp),
-                verticalAlignment = Alignment.Top) {
-            BasicTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                modifier = Modifier.weight(1f)
-                    .onFocusChanged { inputFocused = it.isFocused }
-                    .heightIn(min = 48.dp)
-                    .testTag("composer-input")
-                    .semantics { contentDescription = "输入任务指令" },
-                minLines = 1,
-                maxLines = if (compactControls) 2 else 6,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.parchment),
-                cursorBrush = SolidColor(Ink.copper),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                decorationBox = { inner ->
-                    Box(Modifier.fillMaxWidth()) {
-                        if (draft.isEmpty()) {
-                            Text(
-                                if (running) "补充当前任务要求…"
-                                else "让 Codex 完成任务…",
-                                color = Ink.muted,
-                                style = MaterialTheme.typography.bodyLarge
-                            )
-                        }
-                        inner()
-                    }
-                }
-            )
-            if (draft.length > 100 || draft.count { it == '\n' } >= 2) {
-                CodexIconAction(onClick = { expandedEditor = true }, modifier = Modifier.size(48.dp).testTag("composer-expand")) {
-                    CodexIcon(CodexGlyph.OpenInFull, "展开编辑指令")
-                }
-            }
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth().testTag("composer-primary-actions")) {
-                val showStop = stopping || running
-                val guideVisible = running && hasInput && !stopping
-                val separateModel = CodexViewportPolicy.composerModelOwnRow(maxWidth.value,
-                    codexEffectiveFontScale(), 2 + (if (onVoice != null) 1 else 0) + (if (guideVisible) 1 else 0))
-                Column(Modifier.fillMaxWidth()) {
-                    if (separateModel) {
-                        Box(Modifier.fillMaxWidth().testTag("composer-model-own-row")) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                                ConversationControlBar(modelLabel, effortLabel, modelOptionsEnabled, onModel,
-                                    providerLabel, expanded = true)
-                            }
-                            modelMenu?.invoke()
-                        }
-                    }
+            val showStop = stopping || running
+            val guideVisible = running && hasInput && !stopping
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("composer-primary-actions"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(0.dp)
             ) {
@@ -166,12 +117,36 @@ internal fun ConversationComposer(
                     }
                     addMenu?.invoke()
                 }
-                if (separateModel) Spacer(Modifier.weight(1f))
-                else Box(Modifier.weight(1f)) {
-                    Row(Modifier.fillMaxWidth()) {
-                        ConversationControlBar(modelLabel, effortLabel, modelOptionsEnabled, onModel, providerLabel)
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    modifier = Modifier.weight(1f)
+                        .onFocusChanged { inputFocused = it.isFocused }
+                        .testTag("composer-input")
+                        .semantics { contentDescription = "输入任务指令" },
+                    minLines = inputLines,
+                    maxLines = 2,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.parchment),
+                    cursorBrush = SolidColor(Ink.copper),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    if (running) "补充当前任务要求…"
+                                    else "让 Codex 完成任务…",
+                                    color = Ink.muted,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                            }
+                            inner()
+                        }
                     }
-                    modelMenu?.invoke()
+                )
+                if (draft.length > 100 || draft.count { it == '\n' } >= 2) {
+                    CodexIconAction(onClick = { expandedEditor = true }, modifier = Modifier.size(48.dp).testTag("composer-expand")) {
+                        CodexIcon(CodexGlyph.OpenInFull, "展开编辑指令")
+                    }
                 }
                 if (onVoice != null) {
                     CodexIconAction(onClick = onVoice, enabled = voiceEnabled && !sending && !stopping,
@@ -236,14 +211,19 @@ internal fun ConversationComposer(
                     }
                 }
             }
-                }
-            }
         }
     }
-        // Secondary context stays outside the native-style input card.
+        // Context controls follow the input card in a single left-aligned row.
         Row(Modifier.fillMaxWidth().testTag("composer-context-footer"),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { permissionContent?.invoke() }
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Start) {
+            if (permissionContent != null) Column(Modifier.weight(1f, fill = false).widthIn(max = 128.dp)) {
+                permissionContent()
+            }
+            Box(Modifier.weight(1.25f, fill = false).widthIn(max = 172.dp)) {
+                ConversationControlBar(modelLabel, modelOptionsEnabled, onModel)
+                modelMenu?.invoke()
+            }
             Box {
                 ConversationModeControl(modeLabel, optionsEnabled, onMode)
                 modeMenu?.invoke()
