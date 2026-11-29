@@ -315,15 +315,27 @@ fun CodexRecoveryState(
     modifier: Modifier = Modifier,
     artworkRes: Int = R.drawable.ic_empty_request_failed
 ) {
-    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        CodexEmptyState(
-            title = title, description = description, icon = CodexGlyph.SyncProblem,
-            actionLabel = actionLabel, onAction = onAction, artworkRes = artworkRes, understated = true
-        )
-        if (onDiagnostics != null) {
-            CodexTextAction(onClick = onDiagnostics, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("查看诊断", color = Ink.parchment)
+    WorkSection(modifier, kind = WorkSectionKind.Status) {
+        // Recovery is an actionable status, not an empty catalogue illustration.
+        // Keep the explanation above the actions, even with large system text.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top) {
+            CodexStateArtwork(artworkRes, Modifier.size(36.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                WorkSectionHeading(title)
+                Text(description, style = MaterialTheme.typography.bodyMedium, color = Ink.muted)
             }
+        }
+        val retry: @Composable (Modifier) -> Unit = { actionModifier ->
+            CodexPrimaryButton(onClick = onAction, modifier = actionModifier) { Text(actionLabel) }
+        }
+        if (onDiagnostics == null) {
+            retry(Modifier.fillMaxWidth())
+        } else {
+            val diagnostics: @Composable (Modifier) -> Unit = { actionModifier ->
+                CodexSecondaryButton(onClick = onDiagnostics, modifier = actionModifier) { Text("查看诊断") }
+            }
+            CodexAdaptiveActions(first = retry, second = diagnostics)
         }
     }
 }

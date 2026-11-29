@@ -58,7 +58,7 @@ fun CodexDetailSheet(
     CodexOverlayFrame(
         onDismissRequest = onDismiss,
         fullScreen = startExpanded,
-        containerColor = Ink.elevated,
+        containerColor = if (startExpanded) Ink.canvas else Ink.elevated,
         contentColor = Ink.parchment,
         modifier = Modifier.testTag("codex-detail-sheet")
     ) {

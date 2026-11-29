@@ -719,7 +719,13 @@ class UiNavigationInstrumentedTest {
         rule.onNodeWithTag("diff-reader-review").performScrollTo().assertIsDisplayed().assertTextContains("代码审查")
         rule.onNodeWithTag("diff-reader-copy").performScrollTo().assertIsDisplayed().assertTextContains("复制全部差异")
         rule.onNodeWithText("src/main.kt").assertExists()
-        captureRoute("diff", "diff-reader-android.png")
+        rule.onNodeWithTag("diff-reader-list").performScrollToIndex(0)
+        capture("diff-reader-android.png") {
+            rule.onNodeWithTag("work-route-diff", useUnmergedTree = true).assertIsDisplayed()
+            rule.onNodeWithTag("diff-reader-list").assertIsDisplayed()
+            rule.onNodeWithText("本次改动").assertIsDisplayed()
+            rule.onNodeWithTag("conversation-composer").assertDoesNotExist()
+        }
     }
 
     @Test fun projectTerminalAndFilesReturnToConversation() {
@@ -817,7 +823,11 @@ class UiNavigationInstrumentedTest {
         rule.onNodeWithTag("update-check").assertIsDisplayed()
         rule.onNodeWithTag("codex-detail-sheet").assertDoesNotExist()
         capture("settings-update-sheet-android.png") { rule.onNodeWithTag("update-check").assertIsDisplayed() }
-        captureRoute("settings", "settings-hub-android.png")
+        rule.onNodeWithTag("settings-list").performScrollToIndex(0)
+        capture("settings-hub-android.png") {
+            rule.onNodeWithTag("work-route-settings", useUnmergedTree = true).assertIsDisplayed()
+            rule.onNodeWithTag("settings-overview").assertIsDisplayed()
+        }
         rule.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("settings-route-appearance"))
         rule.onNodeWithTag("settings-route-appearance").performClick()
         rule.onNodeWithTag("screen-title").assertTextEquals("外观与显示")

@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
@@ -435,22 +436,30 @@ internal fun SidebarSessionRow(
     val id = SessionListPolicy.id(item)
     val actual = SessionListPolicy.activity(item, activity, running, pendingApprovals)
     val reduced by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
-    val color by animateColorAsState(
-        if (active && !selecting) Ink.copper.copy(alpha = .09f).compositeOver(Ink.canvas)
-        else if (checked) Ink.elevated else Ink.canvas,
+    // Keep frame-by-frame selection changes in drawing, not row composition.
+    val canvas = Ink.canvas
+    val color = animateColorAsState(
+        if (active && !selecting) Ink.copper.copy(alpha = .09f).compositeOver(canvas)
+        else if (checked) Ink.elevated else canvas,
         tween(CodexMotion.duration(CodexMotion.selection, reduced)), label = "session-selection")
-    val marker by animateColorAsState(
+    val marker = animateColorAsState(
         if (active && !selecting) Ink.copper else Ink.copper.copy(alpha = 0f),
         tween(CodexMotion.duration(CodexMotion.selection, reduced)), label = "session-current-marker")
     Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .testTag("sidebar-thread-" + id).semantics { selected = active || checked }
         .combinedClickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button,
             onClickLabel = "打开会话", onClick = onClick, onLongClick = onLongPress,
-            onLongClickLabel = "管理会话"), shape = RoundedCornerShape(10.dp), color = color) {
-        Row(Modifier.drawBehind {
-            val markerHeight = (size.height - 16.dp.toPx()).coerceAtLeast(0f)
-            drawRoundRect(marker, topLeft = Offset(2.dp.toPx(), (size.height - markerHeight) / 2),
-                size = Size(3.dp.toPx(), markerHeight), cornerRadius = CornerRadius(1.5.dp.toPx()))
+            onLongClickLabel = "管理会话"), shape = RoundedCornerShape(10.dp),
+        color = Color.Transparent, contentColor = Ink.parchment) {
+        Row(Modifier.fillMaxWidth().drawBehind {
+            val fill = color.value
+            if (fill != canvas) drawRect(fill)
+            val indicator = marker.value
+            if (indicator.alpha > 0f) {
+                val markerHeight = (size.height - 16.dp.toPx()).coerceAtLeast(0f)
+                drawRoundRect(indicator, topLeft = Offset(2.dp.toPx(), (size.height - markerHeight) / 2),
+                    size = Size(3.dp.toPx(), markerHeight), cornerRadius = CornerRadius(1.5.dp.toPx()))
+            }
         }.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (selecting) CodexCheckBox(checked = checked, enabled = enabled, onCheckedChange = { onClick() })

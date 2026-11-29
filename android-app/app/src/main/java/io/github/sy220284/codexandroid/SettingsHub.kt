@@ -98,13 +98,13 @@ fun SettingsHubPage(vm: CodexViewModel, navigate: (String) -> Unit) {
         }
         groups.forEach { (group, entries) ->
             item(key = "settings-group:" + group.title) {
-                Text(group.title, modifier = Modifier.padding(start = 8.dp, top = 20.dp, bottom = 9.dp),
-                    color = Ink.parchment, style = MaterialTheme.typography.titleMedium)
+                WorkSectionHeading(group.title,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 20.dp, bottom = 8.dp))
             }
             entries.forEachIndexed { index, entry ->
                 item(key = "settings-route:" + entry.id, contentType = "settings-route") {
-                    Column(Modifier.fillMaxWidth().background(Ink.canvas)) {
-                    if (index > 0) HorizontalDivider(Modifier.padding(start = 48.dp), color = Ink.border.copy(alpha = .65f))
+                    Column(Modifier.fillMaxWidth()) {
+                    if (index > 0) HorizontalDivider(Modifier.padding(start = 46.dp), color = Ink.border.copy(alpha = .65f))
                     SettingRouteRow(page = entry, showDetail = entry.id in detailRoutes, detail = when(entry.id) {
                         "account" -> if (isAccountLoaded) (if (isSignedIn) "已登录" else "未登录") else "等待状态"
                         "diagnostics" -> if (status == EngineStatus.Connected) "已连接" else "待处理"
@@ -145,18 +145,16 @@ private fun SettingRouteRow(page: Page, detail: String, showDetail: Boolean, onC
     Row(
         modifier = Modifier.fillMaxWidth().testTag("settings-route-${page.id}")
             .codexPressable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 7.dp),
+            .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         CodexIcon(page.icon, null, modifier = Modifier.size(22.dp), tint = Ink.muted)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(page.title, style = MaterialTheme.typography.titleMedium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(page.title, style = MaterialTheme.typography.titleMedium)
             if (showDetail) {
                 Text(if (detail.isNotBlank()) detail else page.subtitle,
-                    color = Ink.muted, style = MaterialTheme.typography.labelMedium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    color = Ink.muted, style = MaterialTheme.typography.bodySmall)
             }
         }
         CodexIcon(CodexGlyph.ChevronRight, null, tint = Ink.muted,
