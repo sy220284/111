@@ -36,6 +36,26 @@ class SchemaAlignmentTest(unittest.TestCase):
                            self.connection, self.turn, self.turn_contract)
         self.assertTrue(any("未携带 projectId" in e for e in errors))
 
+    def test_dynamic_tool_host_registration_is_verified(self):
+        errors, stats = verify(self.protocol, self.schemas, self.thread,
+                               self.project, self.connection, self.turn, self.turn_contract)
+        self.assertEqual([], errors)
+        self.assertTrue(stats["dynamicToolsHostRegistered"])
+
+    def test_missing_dynamic_tool_registration_is_detected(self):
+        broken = self.project.replace(
+            'put("dynamicTools", AndroidDynamicToolContract.specs())', '')
+        errors, _ = verify(self.protocol, self.schemas, self.thread,
+                           broken, self.connection, self.turn, self.turn_contract)
+        self.assertTrue(any("未注册官方 DynamicToolSpec" in error for error in errors))
+
+    def test_missing_dynamic_tool_experimental_field_is_detected(self):
+        broken = self.thread.replace(
+            '#[experimental("thread/start.dynamicTools")]', '')
+        errors, _ = verify(self.protocol, self.schemas, broken,
+                           self.project, self.connection, self.turn, self.turn_contract)
+        self.assertTrue(any("缺少实验性 dynamicTools" in error for error in errors))
+
     def test_plan_mode_experimental_binding_is_verified(self):
         errors, _ = verify(self.protocol, self.schemas, self.thread,
                            self.project, self.connection, self.turn,
