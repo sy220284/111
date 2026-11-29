@@ -52,6 +52,32 @@ class CodexInteractionComponentsInstrumentedTest {
         }
     }
 
+    @Test fun sidebarSelectionDrawsActualMarkerAndRetainsClickSemantics() {
+        rule.setContent {
+            CodexTheme {
+                var selected by remember { mutableStateOf(false) }
+                Box(Modifier.width(240.dp)) {
+                    SidebarSessionRow(
+                        item = org.json.JSONObject().put("id", "draw-probe").put("title", "绘制验证"),
+                        active = selected, running = false, enabled = true,
+                        onClick = { selected = !selected }
+                    )
+                }
+            }
+        }
+        val row = rule.onNodeWithTag("sidebar-thread-draw-probe")
+        fun markerPixel(): Int {
+            val pixels = row.captureToImage().toPixelMap()
+            return pixels[(pixels.width * 3.5f / 240f).toInt(), pixels.height / 2].toArgb()
+        }
+        row.assertIsNotSelected()
+        assertEquals(Ink.canvas.toArgb(), markerPixel())
+        row.performClick().assertIsSelected()
+        assertEquals(Ink.copper.toArgb(), markerPixel())
+        row.performClick().assertIsNotSelected()
+        assertEquals(Ink.canvas.toArgb(), markerPixel())
+    }
+
     @Test fun recoveryKeepsBothRealActionsReachableInNarrowLayout() {
         var retries = 0
         var diagnostics = 0

@@ -103,7 +103,7 @@ fun SettingsHubPage(vm: CodexViewModel, navigate: (String) -> Unit) {
             }
             entries.forEachIndexed { index, entry ->
                 item(key = "settings-route:" + entry.id, contentType = "settings-route") {
-                    Column(Modifier.fillMaxWidth().background(Ink.canvas)) {
+                    Column(Modifier.fillMaxWidth()) {
                     if (index > 0) HorizontalDivider(Modifier.padding(start = 46.dp), color = Ink.border.copy(alpha = .65f))
                     SettingRouteRow(page = entry, showDetail = entry.id in detailRoutes, detail = when(entry.id) {
                         "account" -> if (isAccountLoaded) (if (isSignedIn) "已登录" else "未登录") else "等待状态"

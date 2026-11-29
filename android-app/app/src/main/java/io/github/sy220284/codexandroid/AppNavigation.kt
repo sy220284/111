@@ -427,7 +427,7 @@ fun CodexShell(vm: CodexViewModel) {
                     modifier = Modifier.widthIn(max = 318.dp)
                         .then(if (drawer.isOpen) Modifier.testTag("sidebar-drawer")
                             else Modifier.clearAndSetSemantics {}),
-                    drawerContainerColor = Ink.recessed,
+                    drawerContainerColor = Ink.canvas,
                     drawerContentColor = Ink.parchment
                 ) {
                     // Keep the fixed chrome and sheet geometry mounted. The
@@ -534,7 +534,7 @@ private fun Sidebar(
     val retry by vm.recoveryDelayMs.collectAsStateWithLifecycle()
     val canReconnect = RuntimeStatusPresentation.canReconnect(status, retiring, restarting)
     Column(
-        modifier.background(Ink.canvas).padding(horizontal = 15.dp, vertical = 12.dp),
+        modifier.padding(horizontal = 15.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
