@@ -162,6 +162,40 @@ internal class RemoteTransferCheckpoint(private val directory: File) {
         }
     }
 
+    /** The pool accounts for the full authorized source size, not just received bytes.
+     * The journal is a reservation, never proof of current authorization. */
+    data class Reservation(val owner: String?, val resumeKey: String?, val size: Long, val touched: Long) {
+        fun sameFile(source: Source): Boolean =
+            if (resumeKey != null) resumeKey == source.resumeKey
+            else source.resumeKey == null && owner == source.owner
+    }
+
+    fun reservation(): Reservation? {
+        if (!exists(directory)) return null
+        check(Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS)) { "远端暂存目录不安全" }
+        current?.let { return Reservation(it.source.owner, it.source.resumeKey, it.source.size, it.file.lastModified()) }
+        if (!exists(stateFile)) {
+            // Volatile checkpoints do not survive process restart.
+            discard()
+            return null
+        }
+        val state = try { readJournal() } catch (failure: IOException) {
+            discard(); throw IOException("远端断点清单损坏，已清除该文件断点，请重试", failure)
+        } catch (failure: IllegalArgumentException) {
+            discard(); throw IllegalStateException("远端断点清单损坏，已清除该文件断点，请重试", failure)
+        }
+        return Reservation(null, state.key, state.size, stateFile.lastModified())
+    }
+
+    fun discard() {
+        if (!exists(directory)) { current = null; return }
+        check(Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS)) { "远端暂存目录不安全" }
+        clear()
+        requireNotNull(directory.listFiles()) { "无法读取远端暂存目录" }
+            .filter { it.name.startsWith("delivery-") && it.name.endsWith(".part") }
+            .forEach(::delete)
+    }
+
     private fun clear() {
         current?.let { delete(it.file) }
         current = null

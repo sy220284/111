@@ -104,10 +104,11 @@ internal object RemoteDirectory {
 internal object RemoteFileDelivery {
     const val METHOD = "android/remoteFile/readChunk"
     private val lock = Mutex()
-    private var checkpoint: RemoteTransferCheckpoint? = null
+    private var checkpoints: RemoteTransferPool? = null
     data class Selection(val relative: String, val filename: String)
     data class Payload(val name: String, val size: Long, val sha256: String,
-        internal val entry: RemoteTransferCheckpoint.Entry, internal val request: RemoteDeliveryRequest) {
+        internal val ticket: RemoteTransferPool.Ticket, internal val request: RemoteDeliveryRequest) {
+        internal val entry get() = ticket.entry
         val durableResume: Boolean get() = entry.source.resumeKey != null
     }
     fun selection(binding: RemoteExecutionBinding, target: String): Selection {
@@ -166,11 +167,13 @@ internal object RemoteFileDelivery {
         val owner = org.json.JSONArray().put(epoch).put(revision).put(thread).put(binding.id).put(binding.endpoint)
             .put(binding.cwd).put(selected.relative).toString()
         check(owns()) { "远端会话或账号已变化" }
-        val store = checkpoint ?: RemoteTransferCheckpoint(File(cacheDir, "remote-delivery")).also { checkpoint = it }
-        val entry = withContext(Dispatchers.IO) {
+        val pool = checkpoints ?: RemoteTransferPool(File(cacheDir, "remote-delivery")).also { checkpoints = it }
+        val ticket = withContext(Dispatchers.IO) {
             check(owns()) { "远端会话或账号已变化" }
-            store.begin(RemoteTransferCheckpoint.Source(owner, size, sha, durableKey))
+            pool.begin(RemoteTransferCheckpoint.Source(owner, size, sha, durableKey))
         }
+        val store = ticket.store
+        val entry = ticket.entry
         val firstBytes = withContext(Dispatchers.Default) {
             decode(first, minOf(size, RemoteTransferCheckpoint.CHUNK_BYTES.toLong()))
         }
@@ -198,7 +201,7 @@ internal object RemoteFileDelivery {
             store.verify(entry) { ctx.ensureActive(); check(owns()) { "远端会话或账号已变化" } }
         }
         check(owns()) { "远端会话已变化" }
-        Payload(selected.filename, size, sha, entry, ownerRequest)
+        Payload(selected.filename, size, sha, ticket, ownerRequest)
     }
 
     suspend fun save(vm: CodexViewModel, resolver: ContentResolver, destination: Uri, payload: Payload,
@@ -211,7 +214,7 @@ internal object RemoteFileDelivery {
         }
         VerifiedDocumentDelivery.saveNewDocument(resolver, destination, payload.entry.file, payload.size,
             expectedHash = payload.sha256, permit = ::permit,
-            beforeWrite = { requireNotNull(checkpoint).verify(payload.entry, ::permit) },
+            beforeWrite = { payload.ticket.store.verify(payload.entry, ::permit) },
             onWritten = { withContext(Dispatchers.Main.immediate) { permit(); onWritten() } },
             onVerified = { count -> withContext(Dispatchers.Main.immediate) { permit(); onVerified(count) } })
     }
