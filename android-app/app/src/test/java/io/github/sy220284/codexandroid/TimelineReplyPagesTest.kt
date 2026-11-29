@@ -24,6 +24,10 @@ class TimelineReplyPagesTest {
         assertFalse(completed.stable)
         assertSame(stable.blocks, completed.blocks)
         assertEquals(stable.prefix, completed.prefix)
+        assertSame(stable.revision, completed.reusedFrom)
+        val replaced = document.prepare("完全替换", false)
+        assertNull(replaced.reusedFrom)
+        assertEquals("完全替换", replaced.blocks.single().block.text)
     }
 
     @Test fun completedBlocksHaveStableLazyKeysAndOneActionOwner() {

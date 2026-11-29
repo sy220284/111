@@ -29,7 +29,10 @@ internal data class PreparedReplyBlock(
 }
 internal class ReplyDocumentEngine {
     class Document(val prefixLength: Int, val blocks: PersistentSequence<PreparedReplyBlock>,
-        val stable: Boolean, val reusedBlockCount: Int = 0, readPrefix: () -> String) {
+        val stable: Boolean, val reusedBlockCount: Int = 0,
+        val reusedFrom: Any? = null, readPrefix: () -> String) {
+        // Only a token, never the previous document: no retained revision chain.
+        val revision = Any()
         val prefix: String by lazy(LazyThreadSafetyMode.PUBLICATION, readPrefix)
     }
     data class StreamPreparation(val document: Document, val tail: List<PreparedReplyBlock>)
@@ -56,7 +59,7 @@ internal class ReplyDocumentEngine {
                 for (block in MessageMarkdown.blocks(committed)) blocks = blocks.append(PreparedReplyBlock.prepare(block))
             }
             val end = previous.prefixLength + committed.length
-            previous = Document(end, blocks, streaming, count) { chunks.text.substring(0, end) }
+            previous = Document(end, blocks, streaming, count, previous.revision) { chunks.text.substring(0, end) }
         }
         return StreamPreparation(previous, buffer.tail())
     }
@@ -72,13 +75,14 @@ internal class ReplyDocumentEngine {
             if (!previous.stable) return previous
             // A completion with no new characters is still a terminal document.
             // Reuse its exact committed blocks, but close the streaming prefix.
-            return Document(end, previous.blocks, false, previous.blocks.size) { prefix }
+            return Document(end, previous.blocks, false, previous.blocks.size, previous.revision) { prefix }
                 .also { previous = it }
         }
         val suffix = MessageMarkdown.blocks(source.substring(start, end)).map(PreparedReplyBlock::prepare)
         var blocks = if (reusable) previous.blocks else PersistentSequence()
         val reusedCount = blocks.size
         for (block in suffix) blocks = blocks.append(block)
-        return Document(end, blocks, streaming, reusedCount) { prefix }.also { previous = it }
+        val reusedFrom = if (reusable) previous.revision else null
+        return Document(end, blocks, streaming, reusedCount, reusedFrom) { prefix }.also { previous = it }
     }
 }

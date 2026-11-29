@@ -90,7 +90,8 @@ internal fun ConversationTimelineViewport(
 
     val hasOlderPage by rememberUpdatedState(olderPageVisible)
     val currentGroupCount by rememberUpdatedState(visibleGroups)
-    val currentTailKey by rememberUpdatedState(if (recoveryCount > 0) "answer-version-recovery" else displayRows.lastOrNull()?.key)
+    val expectedTail by rememberUpdatedState(if (recoveryCount > 0) TimelineTailReceipt("answer-version-recovery", null)
+        else displayRows.lastOrNull()?.let { TimelineTailReceipt(it.key, it) })
     val currentTail by rememberUpdatedState(if (contextLoading) null else projection?.tail)
     val currentLogicalCount by rememberUpdatedState(logicalGroups)
     val currentPresentation by rememberUpdatedState(if (contextLoading) null else projection)
@@ -106,10 +107,13 @@ internal fun ConversationTimelineViewport(
                     userScrolling = true
                     mode = TimelineViewportPolicy.Mode.Reading
                     restoreAnchor = false
+                    anchorKey = null
+                    anchorRowKey = null
                     headingRequest = null
                     headingTarget = null
                 }
                 is DragInteraction.Stop, is DragInteraction.Cancel -> dragging = false
+                else -> Unit
             }
         }
     }
@@ -125,7 +129,7 @@ internal fun ConversationTimelineViewport(
         var previousOlder = false
         var previousCount = -1
         var previousTailSize = -1
-        var previousKey: String? = null
+        var previousReceipt: TimelineTailReceipt? = null
         // A child scroll can be cancelled by real touch without cancelling this
         // collector. All commands complete here before the next snapshot is read.
         suspend fun execute(block: suspend () -> Unit) {
@@ -136,7 +140,8 @@ internal fun ConversationTimelineViewport(
         snapshotFlow {
             val info = scroll.layoutInfo
             val target = TimelineViewportPolicy.latestIndex(currentGroupCount, hasOlderPage)
-            val tailKey = currentTailKey
+            val expected = expectedTail
+            val tailKey = expected?.key
             val tailSize = info.visibleItemsInfo.lastOrNull {
                 it.index == target && it.key == tailKey
             }?.size ?: -1
@@ -152,7 +157,7 @@ internal fun ConversationTimelineViewport(
             val heading = headingRequest
             TimelineRenderTarget(currentGroupCount, currentLogicalCount, currentTail, hasOlderPage,
                 info.viewportSize.height, info.totalItemsCount, scroll.isScrollInProgress, mode,
-                tailKey, tailSize, scroll.canScrollForward, dragging, composedTail,
+                expected, tailSize, scroll.canScrollForward, composedTail,
                 info.visibleItemsInfo.firstOrNull()?.key as? String, scroll.firstVisibleItemScrollOffset,
                 anchor, direct, replacement, restoreAnchor, heading,
                 heading?.let { presentation?.headingIndex(it.rowKey, it.heading) } ?: -1)
@@ -169,26 +174,27 @@ internal fun ConversationTimelineViewport(
             lastKnownTail = sample.tail
             val target = TimelineViewportPolicy.latestIndex(sample.count, sample.older)
             val geometryChanged = sample.viewportHeight != previousHeight || sample.older != previousOlder ||
-                sample.measuredCount != previousCount || sample.tailKey != previousKey ||
+                sample.measuredCount != previousCount || sample.expected != previousReceipt ||
                 TimelineViewportPolicy.tailResized(previousTailSize, sample.tailSize)
             previousHeight = sample.viewportHeight
             previousOlder = sample.older
             previousCount = sample.measuredCount
             previousTailSize = sample.tailSize
-            previousKey = sample.tailKey
+            previousReceipt = sample.expected
             if (threadChanged) {
                 mode = TimelineViewportPolicy.Mode.Following
                 unreadSteps = 0
                 pendingFollow = true
-                return@collect
             }
             // Ignore a queued observation of a scroll that has already ended.
             // Native accessibility/keyboard scrolling also takes reading ownership.
             if (sample.scrolling && scroll.isScrollInProgress && !executingScroll &&
-                mode != TimelineViewportPolicy.Mode.Heading) {
+                (mode == TimelineViewportPolicy.Mode.Following || mode == TimelineViewportPolicy.Mode.Reading)) {
                 userScrolling = true
                 mode = TimelineViewportPolicy.Mode.Reading
                 restoreAnchor = false
+                anchorKey = null
+                anchorRowKey = null
             }
             if (sample.mode != mode) {
                 if (!mode.followsTail) unreadSteps += changed.newSteps
@@ -227,15 +233,17 @@ internal fun ConversationTimelineViewport(
                                 restoreAnchor = false
                             }
                         }
-                    } else if (!sample.restore && sample.firstKey != null &&
+                    } else if (measured && sample.firstKey != null &&
                         sample.firstKey != "timeline-older-pages") {
                         val presentation = currentPresentation
-                        // Do not replace a missing anchor with an unrelated row
-                        // before its new projection has been located.
-                        if (presentation != null && presentation.displayIndex(sample.firstKey) >= 0) {
+                        val index = presentation?.displayIndex(sample.firstKey) ?: -1
+                        // When a previous row was actually removed and no native
+                        // identity remains, the visible row owns the new anchor.
+                        if (presentation != null && index >= 0) {
                             anchorKey = sample.firstKey
                             anchorOffset = sample.firstOffset
-                            anchorRowKey = presentation.displayRows[presentation.displayIndex(sample.firstKey)].row.key
+                            anchorRowKey = presentation.displayRows[index].row.key
+                            restoreAnchor = false
                         }
                     }
                 }
@@ -269,7 +277,7 @@ internal fun ConversationTimelineViewport(
                         TimelineViewportPolicy.FollowAction.AtEnd -> {
                             // Matching count/key alone can describe the previous
                             // streaming body. Confirm its actual composed revision.
-                            if (sample.receipt == TimelineTailReceipt(sample.tailKey, sample.tail)) {
+                            if (sample.expected != null && sample.receipt == sample.expected) {
                                 pendingFollow = false
                                 unreadSteps = 0
                                 mode = TimelineViewportPolicy.Mode.Following
@@ -349,8 +357,11 @@ internal fun ConversationTimelineViewport(
                         }
                     } else null
                 }
-                if (display.key == currentTailKey) {
-                    val receipt = TimelineTailReceipt(display.key, projection?.tail)
+                // Only the previous and current last row observe ownership
+                // changes; historical rows never subscribe to the tail body.
+                val ownsTail by remember(display.key) { derivedStateOf { expectedTail?.key == display.key } }
+                if (ownsTail) {
+                    val receipt = TimelineTailReceipt(display.key, display)
                     SideEffect { composedTail = receipt }
                 }
                 CompositionLocalProvider(LocalReplyHeadingNavigation provides heading?.let { entry ->
@@ -390,7 +401,7 @@ internal fun ConversationTimelineViewport(
                 }
             }
             if (fallbackVersion != null) item(key = "answer-version-recovery") {
-                val receipt = TimelineTailReceipt("answer-version-recovery", projection?.tail)
+                val receipt = TimelineTailReceipt("answer-version-recovery", null)
                 SideEffect { composedTail = receipt }
                 Column { Text(if (busy) "正在生成此版本" else "此版本尚无完整回答", color = Ink.muted, style = MaterialTheme.typography.labelMedium)
                     AnswerVersionSwitcher(fallbackVersion, if (canSwitchVersion) ({ target -> vm.chooseThread(target) }) else null, "recovery") }
@@ -409,6 +420,8 @@ internal fun ConversationTimelineViewport(
                         headingRequest = null
                         headingTarget = null
                         restoreAnchor = false
+                        anchorKey = null
+                        anchorRowKey = null
                         userScrolling = false
                         mode = TimelineViewportPolicy.Mode.Returning
                     },
@@ -433,6 +446,8 @@ internal fun ConversationTimelineViewport(
                     CodexTextAction(onClick = {
                         outlineOpen = false
                         restoreAnchor = false
+                        anchorKey = null
+                        anchorRowKey = null
                         userScrolling = false
                         headingTarget = null
                         headingRequest = entry
@@ -480,12 +495,12 @@ internal fun ConversationTimelineViewport(
     }
 }
 
-private data class TimelineTailReceipt(val key: String?, val item: TimelineItem?)
+private data class TimelineTailReceipt(val key: String, val row: TimelineDisplayRow?)
 
 private data class TimelineRenderTarget(
     val count: Int, val logicalCount: Int, val tail: TimelineItem?, val older: Boolean, val viewportHeight: Int,
     val measuredCount: Int, val scrolling: Boolean, val mode: TimelineViewportPolicy.Mode,
-    val tailKey: String?, val tailSize: Int, val canForward: Boolean, val dragging: Boolean,
+    val expected: TimelineTailReceipt?, val tailSize: Int, val canForward: Boolean,
     val receipt: TimelineTailReceipt?, val firstKey: String?, val firstOffset: Int,
     val anchor: String?, val directAnchor: Int, val replacementAnchor: Int, val restore: Boolean,
     val heading: ReplyHeadingEntry?, val headingIndex: Int

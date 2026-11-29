@@ -370,19 +370,26 @@ internal fun SidebarSessionsContent(
     val searching = state.searching
     val archived = state.archived
     val runningIds = liveExecutions.keys
+    // A single pass over the already ordered directory; finite buckets preserve
+    // source order and avoid groupBy maps and sorting in the display path.
     val grouped = remember(ordered, searching, selecting, archived, pinned, activeId, runningIds) {
         if (searching || selecting) listOf("" to ordered)
         else if (archived) listOf("已归档" to ordered)
-        else ordered.groupBy { row ->
-            val id = SessionListPolicy.id(row)
-            when {
-                id in pinned -> "置顶"
-                id == activeId -> "当前会话"
-                id in runningIds -> "后台运行"
-                else -> "历史会话"
+        else {
+            val buckets = Array(4) { ArrayList<JSONObject>() }
+            for (row in ordered) {
+                val id = SessionListPolicy.id(row)
+                val bucket = when {
+                    id in pinned -> 0
+                    id == activeId -> 1
+                    id in runningIds -> 2
+                    else -> 3
+                }
+                buckets[bucket].add(row)
             }
-        }.let { groups -> listOf("置顶", "当前会话", "后台运行", "历史会话")
-            .mapNotNull { label -> groups[label]?.let { label to it } } }
+            listOf("置顶", "当前会话", "后台运行", "历史会话")
+                .mapIndexedNotNull { index, label -> buckets[index].takeIf { it.isNotEmpty() }?.let { label to it } }
+        }
     }
     LazyColumn(state = state.scroll, modifier = modifier.fillMaxWidth().testTag("sidebar-thread-list"),
         verticalArrangement = Arrangement.spacedBy(3.dp), contentPadding = PaddingValues(bottom = 8.dp)) {

@@ -102,7 +102,8 @@ fun CodexShell(vm: CodexViewModel) {
     val pendingCount by vm.bridge.prompts.collectProjection { it.size }
     val reduceMotion by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
     // Keep the data owner warm, not an offscreen tree of interactive rows.
-    val drawerOwnsInput = drawer.isOpen || drawer.targetValue == DrawerValue.Open || drawer.isAnimationRunning
+    fun drawerHasInput() = drawer.isOpen || drawer.targetValue == DrawerValue.Open || drawer.isAnimationRunning
+    val drawerOwnsInput = drawerHasInput()
     val directoryCanPublish = !drawer.isAnimationRunning && drawer.currentValue == drawer.targetValue
     var pendingNavigation by remember { mutableStateOf(NavigationPolicy.Pending()) }
     @Suppress("DEPRECATION")
@@ -154,7 +155,7 @@ fun CodexShell(vm: CodexViewModel) {
     fun openSheet(route: String) {
         focusManager.clearFocus()
         keyboard?.hide()
-        if (drawerOwnsInput) {
+        if (drawerHasInput()) {
             pendingNavigation = pendingNavigation.withSheet(route)
             closeDrawer()
         } else {
@@ -187,7 +188,7 @@ fun CodexShell(vm: CodexViewModel) {
                 openDrawer()
                 return@move
             }
-            "models" -> if (page.id != "settings") {
+            "models" -> if (NavigationPolicy.canonicalRoute(savedRoute) != "settings") {
                 openSheet("models")
                 return@move
             }
@@ -216,7 +217,7 @@ fun CodexShell(vm: CodexViewModel) {
             }
         }
         activeSheet = null
-        if (drawerOwnsInput) {
+        if (drawerHasInput()) {
             pendingNavigation = pendingNavigation.withPage(destination)
             closeDrawer()
         } else {
@@ -276,7 +277,7 @@ fun CodexShell(vm: CodexViewModel) {
         }
     }
     LaunchedEffect(pendingNavigation, drawerOwnsInput) {
-        if (!drawerOwnsInput && !pendingNavigation.empty) {
+        if (!drawerHasInput() && !pendingNavigation.empty) {
             val request = pendingNavigation
             pendingNavigation = NavigationPolicy.Pending()
             request.page?.let { commitPage(it) }
@@ -302,7 +303,7 @@ fun CodexShell(vm: CodexViewModel) {
     val canSwipeOpenDrawer = !drawerOwnsInput && selected == NavigationPolicy.startRoute
     BackHandler(enabled = drawerOwnsInput || !pendingNavigation.empty || backHistory.size > 1) {
         // Read the live native drawer state at dispatch, not the last composed flag.
-        if (drawer.isOpen || drawer.targetValue == DrawerValue.Open || drawer.isAnimationRunning || !pendingNavigation.empty) {
+        if (drawerHasInput() || !pendingNavigation.empty) {
             pendingThreadAction = null
             pendingNavigation = NavigationPolicy.Pending()
             closeDrawer()
