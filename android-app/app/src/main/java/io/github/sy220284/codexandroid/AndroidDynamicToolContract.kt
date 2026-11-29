@@ -106,7 +106,7 @@ internal object AndroidDynamicToolContract {
             val attempt = JSONObject(candidate.toString())
             truncateStrings(attempt, limit)
             val encoded = attempt.toString()
-            if (encoded.toByteArray(Charsets.UTF_8).size <= MAX_OUTPUT_BYTES) {
+            if (byteSize(attempt) <= MAX_OUTPUT_BYTES) {
                 best = encoded
                 low = limit + 1
             } else {
@@ -191,7 +191,8 @@ internal object AndroidDynamicToolContract {
         }
     }
 
-    private fun byteSize(value: JSONObject): Int = value.toString().toByteArray(Charsets.UTF_8).size
+    private fun byteSize(value: JSONObject): Int = response(value.toString(), true)
+        .toString().toByteArray(Charsets.UTF_8).size
 
     private fun truncate(value: String, maxCodePoints: Int): String {
         if (maxCodePoints <= 0) return ""
