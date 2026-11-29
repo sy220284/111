@@ -46,7 +46,7 @@ internal fun AccountVoiceSettings(vm: CodexViewModel, identity: String, epoch: L
     val session by vm.bridge.connectedSession.collectAsStateWithLifecycle()
     val accountRevision by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
     val data by vm.data.collectEntries("account")
-    val loading by vm.loading.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectRequestKeys("account", "accountSessionSwitch", AccountVoiceSettingsLease.key)
     val login by vm.accountLogin.state.collectAsStateWithLifecycle()
     val loginBusy = login.busy
     val loginId = login.id

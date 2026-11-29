@@ -33,7 +33,7 @@ fun CollaborationModesPage(vm: CodexViewModel) {
     val selected by vm.selectedMode.collectAsStateWithLifecycle()
     val catalog = remember(payload) { records(payload["modes"]) }
     val running by vm.running.collectAsStateWithLifecycle()
-    val loading by vm.loading.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectRequestKeys("modes")
     val status by vm.bridge.status.collectAsStateWithLifecycle()
     val planSupported = catalog.any { it.optString("mode") == "plan" }
     val refreshing = "modes" in loading
@@ -243,10 +243,10 @@ fun ConnectedAppsPage(vm: CodexViewModel, navigate: (String) -> Unit) {
 @Composable
 fun McpServicesPage(vm: CodexViewModel, navigate: (String) -> Unit = {}) {
     val data by vm.data.collectEntries("mcp")
-    val loading by vm.loading.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectRequestKeys("mcp")
     val activeThread by vm.activeThread.collectAsStateWithLifecycle()
     val engineStatus by vm.bridge.status.collectAsStateWithLifecycle()
-    val errors by vm.errors.collectAsStateWithLifecycle()
+    val errors by vm.errors.collectEntries("mcp", "mcpReload")
     val usable = remember(data) { McpAvailableServices.visible(records(data["mcp"])) }
     val startup by vm.mcpCatalog.startup.collectAsStateWithLifecycle()
     val epoch by vm.bridge.connectedSession.collectAsStateWithLifecycle()

@@ -24,9 +24,9 @@ import org.json.JSONObject
 @Composable
 fun AccountSessionsSheet(vm: CodexViewModel, onDismiss: () -> Unit) {
     val engine by vm.bridge.status.collectAsStateWithLifecycle()
-    val data by vm.data.collectAsStateWithLifecycle()
-    val errors by vm.errors.collectAsStateWithLifecycle()
-    val loading by vm.loading.collectAsStateWithLifecycle()
+    val data by vm.data.collectEntries("accountSessions", "accountSessionSwitch")
+    val errors by vm.errors.collectEntries("accountSessions", "accountSessionSwitch")
+    val loading by vm.loading.collectRequestKeys("accountSessions", "accountSessionSwitch", "accountLogout", AccountVoiceSettingsLease.key)
     val login by vm.accountLogin.state.collectAsStateWithLifecycle()
     val loginBusy = login.busy
     val loginId = login.id

@@ -29,9 +29,9 @@ import org.json.JSONObject
 fun AccountPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val data by vm.data.collectAsStateWithLifecycle()
-    val errors by vm.errors.collectAsStateWithLifecycle()
-    val loading by vm.loading.collectAsStateWithLifecycle()
+    val data by vm.data.collectEntries("account")
+    val errors by vm.errors.collectEntries("account", "accountLogout")
+    val loading by vm.loading.collectRequestKeys("account", "accountLogout", "accountSessionSwitch", AccountVoiceSettingsLease.key)
     val login by vm.accountLogin.state.collectAsStateWithLifecycle()
     val loginBusy = login.busy
     val browserUrl = login.browserUrl
