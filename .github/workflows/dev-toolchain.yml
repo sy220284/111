@@ -2,6 +2,8 @@ name: 111 开发工具链产物与离线验收
 
 on:
   workflow_dispatch:
+  push:
+    branches: [validation/toolchain-shard-android]
   pull_request:
     paths:
       - .github/workflows/dev-toolchain.yml
@@ -113,7 +115,7 @@ jobs:
           bash tools/dev/check-ci-toolchain.sh
 
   android:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/prepare-host-toolchain.yml
     with:
       group: android
@@ -160,3 +162,38 @@ jobs:
     with:
       group: patcher
       source_sha: ${{ github.sha }}
+
+  full-download:
+    if: always() && github.event_name == 'push'
+    name: 正式工具链分片下载和安装 · ${{  matrix.group }}
+    needs: [android]
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 按固定产物 ID 逐片下载并安装
+        env:
+          GH_TOKEN: ${{  github.token }}
+          HOST_DESCRIPTOR: ${{  needs[matrix.group].outputs.descriptor }}
+          HOST_GROUP: ${{  matrix.group }}
+        run: |
+          set -euo pipefail
+          test -n "$HOST_DESCRIPTOR"
+          df -h "$RUNNER_TEMP"
+          python3 tools/dev/ci_host.py consume --group "$HOST_GROUP" --root "$RUNNER_TEMP/downloaded-toolchain"
+      - name: 回读已安装内容
+        env:
+          HOST_GROUP: ${{  matrix.group }}
+        run: |
+          du -sh "$RUNNER_TEMP/downloaded-toolchain"/host/*
+          case "$HOST_GROUP" in
+            android) test -s "$ANDROID_HOME/platforms/android-37.2/android.jar"; "$JAVA_HOME/bin/java" -version ;;
+            rust) "$RUSTC" --version; test -d "$CARGO_HOME/registry" ;;
+            emulator) "$CODEX_EMULATOR_SDK/emulator/emulator" -version; test -s "$CODEX_EMULATOR_SDK/system-images/android-37.2/google_apis_ps16k/x86_64/system.img" ;;
+          esac
