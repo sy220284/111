@@ -220,7 +220,7 @@ internal class MediaAnalysisController(private val vm: CodexViewModel, private v
                         if (textOnly && record.complete) ThreadComposerDrafts.images(updated, owner,
                             drafts[owner]?.images.orEmpty() - record.source) else updated
                     }
-                    withContext(Dispatchers.IO) { DraftPersistence.save(app, vm.composerDrafts.value) }
+                    vm.persistComposerDrafts()
                     val applied = record.copy(applied = record.parts.size)
                     withContext(Dispatchers.IO) { store.save(applied, false) }
                     publish(restored(applied, result.revision, result.model, requireNotNull(result.epoch), result.selection))

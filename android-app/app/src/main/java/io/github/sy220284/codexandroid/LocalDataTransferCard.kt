@@ -28,7 +28,7 @@ internal fun LocalDataTransferCard(vm: CodexViewModel) {
             var reserved = false
             val started = vm.bridge.runIfIdle({ vm.globalWorkSnapshot().canDisruptCoreOrData }) {
                 vm.errors.value = vm.errors.value - "dataTransfer"
-                reserved = AppDataTransfer.export(context, uri, vm.composerDrafts.value)
+                reserved = AppDataTransfer.export(context, uri, vm::persistComposerDrafts)
             }
             if (!started || !reserved) vm.errors.value = vm.errors.value + ("dataTransfer" to
                 vm.globalWorkSnapshot().blockReason.ifBlank { "运行状态已变化，请重试" })
