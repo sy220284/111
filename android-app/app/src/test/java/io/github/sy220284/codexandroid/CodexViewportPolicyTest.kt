@@ -58,6 +58,23 @@ class CodexViewportPolicyTest {
         assertEquals(360f, CodexViewportPolicy.nestedReaderHeight(915f), 0f)
     }
 
+    @Test fun composerFooterKeepsOrderedTouchTargetsAndAdaptsToLargeText() {
+        val normal = CodexViewportPolicy.composerFooter(332f, 1f, true)
+        assertEquals(1, normal.size)
+        assertEquals(listOf(0, 1, 2, 3), normal.single().map { it.index })
+        val narrow = CodexViewportPolicy.composerFooter(292f, 1.5f, true)
+        assertTrue(narrow.size > 1)
+        for (width in listOf(200f, 292f, 332f, 600f)) for (scale in listOf(1f, 1.5f, 2f))
+            for (permission in listOf(false, true)) {
+                val rows = CodexViewportPolicy.composerFooter(width, scale, permission)
+                assertEquals((0 until if (permission) 4 else 3).toList(), rows.flatten().map { it.index })
+                rows.forEach { row ->
+                    assertTrue(row.sumOf { it.fraction.toDouble() } <= 1.00001)
+                    row.forEach { assertTrue(it.fraction * width >= 47.99f) }
+                }
+            }
+    }
+
     @Test fun composerVoiceOnlyOccupiesTheEmptyIdleEditor() {
         assertTrue(CodexViewportPolicy.composerVoiceVisible(true, true, false, false, false, false))
         assertFalse(CodexViewportPolicy.composerVoiceVisible(false, true, false, false, false, false))

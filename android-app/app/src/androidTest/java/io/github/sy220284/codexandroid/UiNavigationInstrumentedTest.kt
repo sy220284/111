@@ -6,6 +6,7 @@ import org.json.JSONArray
 import android.view.inputmethod.InputMethodManager
 import android.view.KeyEvent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -617,7 +618,14 @@ class UiNavigationInstrumentedTest {
             "conversation-mode-control", "composer-task-options").map {
             rule.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot
         }
-        assertTrue("底部控件必须从左至右依次排列", controls.zipWithNext().all { (left, right) -> left.right <= right.left + 1f })
+        assertTrue("底部控件必须按从左到右、从上到下顺序排列", controls.zipWithNext().all { (left, right) ->
+            left.bottom <= right.top + 1f || (left.right <= right.left + 1f &&
+                kotlin.math.abs(left.center.y - right.center.y) <= 1f)
+        })
+        controls.forEach { bounds ->
+            assertTrue("底部配置必须保留完整触区", bounds.width + 2f >= with(rule.density) { 48.dp.toPx() } &&
+                bounds.height + 2f >= with(rule.density) { 48.dp.toPx() })
+        }
         rule.onNode(hasTestTag("composer-task-options") and hasAnyAncestor(hasTestTag("conversation-composer"))).assertDoesNotExist()
         rule.onNodeWithContentDescription("查看内核运行诊断").assertDoesNotExist()
         rule.onNodeWithContentDescription("添加内容").assertIsDisplayed()
