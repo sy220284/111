@@ -77,8 +77,7 @@ internal fun NativeRemoteBatchDeliveryDialog(vm: CodexViewModel, requests: List<
                     var complete = false
                     var handedOff = false
                     try {
-                        RemoteFileDelivery.load(vm, request.thread, request.binding, request.target,
-                            request.epoch, request.revision, context.cacheDir) { received, total ->
+                        RemoteFileDelivery.load(vm, request, context.cacheDir) { received, total ->
                             status = status + (request.target to "读取 $received / $total 字节")
                         }.use { payload ->
                             check(owns()) { "交付授权已变化" }

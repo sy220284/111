@@ -459,7 +459,8 @@ internal fun ConversationTimelineViewport(
                         val epoch = vm.bridge.connectedSession.value
                         if (epoch != null && vm.activeThread.value == thread) {
                             val remote = frame.remote
-                            if (remote != null) remoteDelivery = RemoteDeliveryRequest(thread, remote, path, epoch, vm.catalogWarmup.accountRevision.value)
+                            if (remote != null) remoteDelivery = RemoteDeliveryRequest(thread, remote, path, epoch,
+                                vm.catalogWarmup.accountRevision.value, vm.timelineEpoch)
                             else filePreview = ModelPreviewRequest("reply-file:" + row.key, thread, epoch,
                                 vm.catalogWarmup.accountRevision.value, frame.workspace, path, null)
                         }

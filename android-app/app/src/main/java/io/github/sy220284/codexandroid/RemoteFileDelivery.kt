@@ -15,10 +15,15 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 internal data class RemoteDeliveryRequest(val thread: String, val binding: RemoteExecutionBinding,
-    val target: String, val epoch: Long, val revision: Long) {
+    val target: String, val epoch: Long, val revision: Long, val conversationEpoch: Long) {
+    fun matches(currentThread: String?, currentSession: Long?, currentAccount: Long,
+        currentConversationEpoch: Long): Boolean =
+        currentThread == thread && currentSession == epoch && currentAccount == revision &&
+            currentConversationEpoch == conversationEpoch
+
     fun owns(vm: CodexViewModel): Boolean =
-        vm.activeThread.value == thread && vm.bridge.connectedSession.value == epoch &&
-            vm.catalogWarmup.accountRevision.value == revision && !vm.threadSwitching.value &&
+        matches(vm.activeThread.value, vm.bridge.connectedSession.value,
+            vm.catalogWarmup.accountRevision.value, vm.timelineEpoch) && !vm.threadSwitching.value &&
             !AppDataTransfer.state.value.busy && !AppDataTransfer.state.value.pendingRestore &&
             vm.conversationState.value.remote == binding && vm.remoteBindings.forThread(thread) == binding
 }
@@ -137,11 +142,10 @@ internal object RemoteFileDelivery {
         }
         return Selection(parts.joinToString(if (windows) "\\" else "/"), parts.last())
     }
-    suspend fun load(vm: CodexViewModel, thread: String, binding: RemoteExecutionBinding,
-        target: String, epoch: Long, revision: Long, cacheDir: File,
+    suspend fun load(vm: CodexViewModel, ownerRequest: RemoteDeliveryRequest, cacheDir: File,
         onProgress: suspend (Long, Long) -> Unit = { _, _ -> }): Payload = downloadAdmission.withPermit {
+        val (thread, binding, target, epoch, revision) = ownerRequest
         val selected = selection(binding, target)
-        val ownerRequest = RemoteDeliveryRequest(thread, binding, target, epoch, revision)
         val access = RemoteWorkspaceAccess(vm, ownerRequest)
         fun owns() = access.owns()
         suspend fun request(method: String, params: JSONObject) = access.request(method, params)

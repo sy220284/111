@@ -55,7 +55,8 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
     internal var historyTurnOutcomes: HistoryTurnOutcomes? = null
     internal val loadingEarlier = MutableStateFlow(false)
     internal var hydratingThread: String? = null
-    internal var timelineEpoch = 0L
+    // Main owns increments; file/RPC send permits also read the value on IO.
+    @Volatile internal var timelineEpoch = 0L
     internal val timelineCompaction = MutableStateFlow(false)
     internal var timelineCompacting: Boolean
         get() = timelineCompaction.value

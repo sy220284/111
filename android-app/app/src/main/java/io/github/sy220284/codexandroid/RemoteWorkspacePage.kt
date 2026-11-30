@@ -17,38 +17,39 @@ internal fun RemoteWorkspacePage(vm: CodexViewModel, thread: String?, binding: R
     files: Boolean, navigate: (String) -> Unit) {
     val session = vm.bridge.connectedSession.collectAsStateWithLifecycle().value
     val revision = vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle().value
+    val conversationEpoch = vm.timelineEpoch
     val switching by vm.threadSwitching.collectAsStateWithLifecycle()
     val transfer by AppDataTransfer.state.collectAsStateWithLifecycle()
-    var path by remember(thread, binding, session, revision) { mutableStateOf("") }
-    var command by remember(thread, binding, session, revision) { mutableStateOf("") }
-    var error by remember(thread, binding, session, revision) { mutableStateOf<String?>(null) }
-    var delivery by remember(thread, binding, session, revision) { mutableStateOf<RemoteDeliveryRequest?>(null) }
-    var batchMode by remember(thread, binding, session, revision) { mutableStateOf(false) }
-    var selected by remember(thread, binding, session, revision) { mutableStateOf(emptyList<String>()) }
-    var batch by remember(thread, binding, session, revision) { mutableStateOf<List<RemoteDeliveryRequest>?>(null) }
+    var path by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf("") }
+    var command by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf("") }
+    var error by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf<String?>(null) }
+    var delivery by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf<RemoteDeliveryRequest?>(null) }
+    var batchMode by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf(false) }
+    var selected by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf(emptyList<String>()) }
+    var batch by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf<List<RemoteDeliveryRequest>?>(null) }
     val ready = session != null && !switching && !transfer.busy && !transfer.pendingRestore
-    var directories by remember(thread, binding, session, revision) { mutableStateOf(listOf("")) }
-    var directoryOpen by remember(thread, binding, session, revision) { mutableStateOf(false) }
-    var directoryRefresh by remember(thread, binding, session, revision) { mutableIntStateOf(0) }
-    var listing by remember(thread, binding, session, revision) { mutableStateOf<List<RemoteDirectoryEntry>?>(null) }
-    var listingError by remember(thread, binding, session, revision) { mutableStateOf<String?>(null) }
-    var listingBusy by remember(thread, binding, session, revision) { mutableStateOf(false) }
+    var directories by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf(listOf("")) }
+    var directoryOpen by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf(false) }
+    var directoryRefresh by remember(thread, binding, session, revision, conversationEpoch) { mutableIntStateOf(0) }
+    var listing by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf<List<RemoteDirectoryEntry>?>(null) }
+    var listingError by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf<String?>(null) }
+    var listingBusy by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf(false) }
     val folder = directories.last()
-    LaunchedEffect(directoryOpen, folder, directoryRefresh, ready, thread, binding, session, revision) {
+    LaunchedEffect(directoryOpen, folder, directoryRefresh, ready, thread, binding, session, revision, conversationEpoch) {
         listing = null
         listingError = null
         listingBusy = false
         if (!directoryOpen || !ready || thread == null || session == null) return@LaunchedEffect
         listingBusy = true
         try {
-            listing = RemoteDirectory.read(vm, RemoteDeliveryRequest(thread, binding, folder, session, revision))
+            listing = RemoteDirectory.read(vm, RemoteDeliveryRequest(thread, binding, folder, session, revision, conversationEpoch))
         } catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) { listingError = failure.message ?: "无法读取远端目录" }
         finally { listingBusy = false }
     }
     fun current(): Boolean = vm.activeThread.value == thread &&
         vm.conversationState.value.remote == binding && vm.bridge.connectedSession.value == session &&
-        vm.catalogWarmup.accountRevision.value == revision && !vm.threadSwitching.value &&
+        vm.catalogWarmup.accountRevision.value == revision && vm.timelineEpoch == conversationEpoch && !vm.threadSwitching.value &&
         vm.globalWorkSnapshot().canStartNewTask
     fun prepare(instruction: String) {
         if (!current()) { error = "任务执行设备或会话已变化，请重新打开操作"; return }
@@ -90,7 +91,7 @@ internal fun RemoteWorkspacePage(vm: CodexViewModel, thread: String?, binding: R
                                 val targetThread = requireNotNull(thread)
                                 val epoch = requireNotNull(session)
                                 batch = RemoteBatchPlan.paths(binding, selected).map {
-                                    RemoteDeliveryRequest(targetThread, binding, it.relative, epoch, revision)
+                                    RemoteDeliveryRequest(targetThread, binding, it.relative, epoch, revision, conversationEpoch)
                                 }.also { requests -> check(requests.all { it.owns(vm) }) }
                                 directoryOpen = false
                                 listingError = null
@@ -160,7 +161,7 @@ internal fun RemoteWorkspacePage(vm: CodexViewModel, thread: String?, binding: R
                     val epoch = requireNotNull(session) { "请先连接运行核心" }
                     val target = path
                     RemoteFileDelivery.selection(binding, target)
-                    val request = RemoteDeliveryRequest(targetThread, binding, target, epoch, revision)
+                    val request = RemoteDeliveryRequest(targetThread, binding, target, epoch, revision, conversationEpoch)
                     check(request.owns(vm)) { "核心未确认当前远端会话" }
                     error = null
                     delivery = request

@@ -94,8 +94,7 @@ internal fun NativeRemoteDeliveryDialog(vm: CodexViewModel, request: RemoteDeliv
                 else {
                     loading = true; error = null; totalBytes = 0L; receivedBytes = 0L
                     operation = scope.launch {
-                        try { data = RemoteFileDelivery.load(vm, request.thread, request.binding,
-                            request.target, request.epoch, request.revision, context.cacheDir,
+                        try { data = RemoteFileDelivery.load(vm, request, context.cacheDir,
                             onProgress = { received, total -> receivedBytes = received; totalBytes = total }) }
                         catch (cancel: CancellationException) { throw cancel }
                         catch (failure: Exception) { error = failure.message ?: "远端文件读取失败" }
