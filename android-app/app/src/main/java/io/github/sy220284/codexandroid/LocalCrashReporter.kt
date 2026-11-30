@@ -13,12 +13,23 @@ internal object LocalCrashReporter {
     private fun file(context: Context): File =
         File(context.filesDir, "diagnostics/local-crashes.log")
 
-    fun format(throwable: Throwable, atMillis: Long): String {
+    // Small immutable in-memory journal. No task text, paths, IDs, or exception messages.
+    private val navigation = java.util.concurrent.atomic.AtomicReference<List<String>>(emptyList())
+
+    internal fun recordNavigation(route: String, drawerOpen: Boolean, drawerMoving: Boolean, sheet: String?) {
+        val safeRoute = route.takeIf { UiFeatureCatalog.byRoute.containsKey(it) } ?: "unknown"
+        val safeSheet = sheet?.takeIf { UiFeatureCatalog.byRoute.containsKey(it) } ?: "-"
+        val state = "route=$safeRoute drawerOpen=$drawerOpen drawerMoving=$drawerMoving sheet=$safeSheet"
+        navigation.updateAndGet { old -> if (old.lastOrNull() == state) old else (old + state).takeLast(16) }
+    }
+
+    fun format(throwable: Throwable, atMillis: Long, navigationStates: List<String> = emptyList()): String {
         val frames = throwable.stackTrace.take(12).joinToString("\n") { frame ->
             "  " + frame.className + "." + frame.methodName + ":" + frame.lineNumber
         }
         return Instant.ofEpochMilli(atMillis).toString() + " | " +
-            throwable.javaClass.name + "\n" + frames
+            throwable.javaClass.name + "\n" + frames +
+            navigationStates.takeIf { it.isNotEmpty() }?.joinToString("\n", prefix = "\nNavigation:\n").orEmpty()
     }
 
     fun read(context: Context): String = synchronized(lock) {
@@ -41,7 +52,7 @@ internal object LocalCrashReporter {
                     val log = file(app)
                     if (!log.parentFile.isDirectory && !log.parentFile.mkdirs())
                         throw IOException("无法创建本机诊断目录")
-                    val entry = format(failure, System.currentTimeMillis()) + "\n\n"
+                    val entry = format(failure, System.currentTimeMillis(), navigation.get()) + "\n\n"
                     val old = if (log.isFile) log.readText(Charsets.UTF_8).takeLast(MAX_BYTES / 2) else ""
                     log.writeText((old + entry).takeLast(MAX_BYTES), Charsets.UTF_8)
                 }
