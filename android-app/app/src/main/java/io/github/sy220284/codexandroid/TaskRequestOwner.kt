@@ -26,7 +26,7 @@ internal data class TaskRequestOwner(val epoch: Long, val account: Long) {
 
     suspend fun request(vm: CodexViewModel, method: String, params: JSONObject?, timeoutMillis: Long?,
         additionalPermit: () -> Boolean = { true }): JSONObject =
-        guarded({ current(vm) }) {
+        guarded({ current(vm) && additionalPermit() }) {
             vm.bridge.request(method, params, timeoutMillis = timeoutMillis,
                 expectedSession = epoch, sendPermit = { current(vm) && additionalPermit() })
         }
