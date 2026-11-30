@@ -18,7 +18,7 @@ internal class TurnCompletionCommit(
 internal object TimelineEventEngine {
     suspend fun applyEvent(vm: CodexViewModel, event: CoreNotification, completion: TurnCompletionCommit? = null): Boolean {
         val thread = event.params.getString("threadId")
-        val account = vm.catalogWarmup.accountRevision.value
+        val account = event.accountRevision ?: vm.catalogWarmup.accountRevision.value
         fun current() = vm.bridge.isCurrentEvent(event.wire) &&
             vm.catalogWarmup.accountRevision.value == account
         fun canFinish(state: ActiveConversationContext, accepted: TurnCompletionCommit?) = accepted != null &&

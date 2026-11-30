@@ -119,6 +119,20 @@ class TimelineNotificationPressureTest {
         assertEquals(listOf("b finished", "a", "account"), observed)
     }
 
+    @Test fun queuedNotificationRetainsAdmittedAccountAndBarrierAdvancesIdentity() = runTest {
+        var account = 7L
+        val observed = mutableListOf<Pair<String, Long?>>()
+        val old = delta("a", "old")
+        val next = delta("b", "new")
+        val change = event("account/updated", JSONObject())
+        collectTimelineNotifications(listOf(old, change, next).asFlow(), accountRevision = { account }) { n ->
+            if (n.method == "account/updated") account++
+            observed += n.method to n.accountRevision
+        }
+        assertEquals(listOf("item/agentMessage/delta" to 7L, "account/updated" to 7L,
+            "item/agentMessage/delta" to 8L), observed)
+    }
+
     @Test fun unknownNotificationRetainsGlobalBarrierEvenWithThreadId() = runTest {
         val order = mutableListOf<String>()
         val unknown = event("future/global", JSONObject().put("threadId", "other"))

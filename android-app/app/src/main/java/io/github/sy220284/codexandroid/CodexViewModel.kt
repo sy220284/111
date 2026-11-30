@@ -393,7 +393,9 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelLogin() = accountLogin.cancel()
 
     private suspend fun receive(notification: CoreNotification) {
-        if (bridge.isCurrentEvent(notification.wire)) CodexNotificationDispatcher.dispatch(this, notification)
+        if (bridge.isCurrentEvent(notification.wire) &&
+            notification.accountRevision == catalogWarmup.accountRevision.value)
+            CodexNotificationDispatcher.dispatch(this, notification)
     }
 
     override fun onCleared() {
@@ -411,7 +413,8 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
             errors.value = errors.value + ("workspace" to warning)
         }
         viewModelScope.launch {
-            collectTimelineNotifications(bridge.events, ::receive)
+            collectTimelineNotifications(bridge.events,
+                accountRevision = { catalogWarmup.accountRevision.value }, dispatch = ::receive)
         }
         draftStorage.start { key, warning ->
             errors.value = if (warning == null) errors.value - key
