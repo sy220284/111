@@ -88,7 +88,7 @@ object UiPreferences {
 @Composable
 fun ApprovalsPage(vm: CodexViewModel) {
     val prompts by vm.bridge.prompts.collectProjection { all -> all.filter { it.method != "item/tool/call" } }
-    val errors by vm.errors.collectAsStateWithLifecycle()
+    val errors by vm.errors.collectEntries("approvals")
     val auditRecords by vm.approvalAudit.records.collectAsStateWithLifecycle()
     val auditError by vm.approvalAudit.error.collectAsStateWithLifecycle()
     ScreenColumn {
@@ -358,9 +358,9 @@ internal fun ApprovalRequestCard(vm: CodexViewModel, prompt: ServerPrompt) {
 @Composable
 fun ConfigPage(vm: CodexViewModel, navigate: (String) -> Unit) {
     val engineStatus by vm.bridge.status.collectAsStateWithLifecycle()
-    val data by vm.data.collectAsStateWithLifecycle()
-    val errors by vm.errors.collectAsStateWithLifecycle()
-    val loading by vm.loading.collectAsStateWithLifecycle()
+    val data by vm.data.collectEntries("config", ENGINE_SETTING_SAVE)
+    val errors by vm.errors.collectEntries("config", ENGINE_SETTING_SAVE)
+    val loading by vm.loading.collectRequestKeys("config", ENGINE_SETTING_SAVE)
     var advanced by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (SettingsDeepLink.take("config") == "advanced") advanced = true

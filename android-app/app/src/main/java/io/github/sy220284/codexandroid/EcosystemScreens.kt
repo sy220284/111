@@ -257,8 +257,8 @@ fun ProvidersPage(vm: CodexViewModel) {
                 onDismiss = { showCapabilities = false }
             ) {
                 val caps = data["providerCapabilities"]
-                val loading by vm.loading.collectAsStateWithLifecycle()
-                val errors by vm.errors.collectAsStateWithLifecycle()
+                val loading by vm.loading.collectRequestKeys("providerCapabilities")
+                val errors by vm.errors.collectEntries("providerCapabilities")
                 if ("providerCapabilities" in loading) {
                     AtlasOperationProgress("正在读取服务商能力")
                 } else if (errors["providerCapabilities"] != null) {
@@ -276,7 +276,7 @@ fun ProvidersPage(vm: CodexViewModel) {
                         artworkRes = R.drawable.ic_empty_content)
                 }
             }
-            val errors by vm.errors.collectAsStateWithLifecycle()
+            val errors by vm.errors.collectEntries("providerWrite", "providerDefaultWrite")
             errors["providerWrite"]?.let { ErrorText(it) }
             errors["providerDefaultWrite"]?.let { ErrorText(it) }
         }

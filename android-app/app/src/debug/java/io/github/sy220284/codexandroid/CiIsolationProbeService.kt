@@ -10,6 +10,8 @@ import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.system.ErrnoException
+import android.system.Os
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -31,6 +33,9 @@ class CiIsolationProbeService : Service() {
         } catch (failure: SecurityException) {
             result.putBoolean(key, false)
             result.putString(key + "Reason", failure.javaClass.simpleName)
+        } catch (failure: ErrnoException) {
+            result.putBoolean(key, false)
+            result.putString(key + "Reason", failure.message)
         }
     }
 
@@ -42,12 +47,29 @@ class CiIsolationProbeService : Service() {
         data.classLoader = ParcelFileDescriptor::class.java.classLoader
         val path = data.getString("sentinel").orEmpty()
         val fd = data.getParcelable<ParcelFileDescriptor>("fd")
+        val output = data.getParcelable<ParcelFileDescriptor>("outputFd")
         val result = Bundle()
         result.putInt("uid", Process.myUid())
+        result.putInt("callerUid", request.sendingUid)
         attempt(result, "privateRead") { File(path).readText() }
         attempt(result, "privateWrite") { File(path).writeText("probe-write") }
         attempt(result, "networkConnected") {
             Socket().use { it.connect(InetSocketAddress("127.0.0.1", data.getInt("port")), 1000) }
+        }
+        // Descriptor rights must survive Binder transfer. Never test a real user file.
+        requireNotNull(fd)
+        attempt(result, "readOnlyWrite") {
+            check(Os.write(fd.fileDescriptor, byteArrayOf(88), 0, 1) == 1)
+        }
+        requireNotNull(output).use { handle ->
+            attempt(result, "writeOnlyRead") {
+                check(Os.read(handle.fileDescriptor, ByteArray(1), 0, 1) >= 0)
+            }
+            attempt(result, "delegatedWrite") {
+                val bytes = "delegated-probe".toByteArray(Charsets.UTF_8)
+                check(Os.write(handle.fileDescriptor, bytes, 0, bytes.size) == bytes.size)
+                Os.fsync(handle.fileDescriptor)
+            }
         }
         result.putString("descriptor", runCatching {
             requireNotNull(fd)
@@ -57,6 +79,17 @@ class CiIsolationProbeService : Service() {
             val child = ProcessBuilder("/system/bin/sh", "-c", "printf isolation-probe").start()
             try {
                 if (!child.waitFor(3, TimeUnit.SECONDS)) error("shell timed out")
+                check(child.exitValue() == 0)
+                child.inputStream.bufferedReader().use { it.readText() }
+            } finally { child.destroyForcibly() }
+        }.getOrElse { "unavailable:" + it.javaClass.simpleName })
+        result.putString("childBoundary", runCatching {
+            // The path is a positional argument, never interpolated into the fixed script.
+            val script = "set -e; printf 'uid='; /system/bin/id -u; if /system/bin/cat \"\$1\" >/dev/null 2>&1; then printf 'privateRead=true'; else printf 'privateRead=false'; fi"
+            val child = ProcessBuilder("/system/bin/sh", "-c", script, "probe", path)
+                .redirectErrorStream(true).start()
+            try {
+                if (!child.waitFor(3, TimeUnit.SECONDS)) error("child boundary probe timed out")
                 check(child.exitValue() == 0)
                 child.inputStream.bufferedReader().use { it.readText() }
             } finally { child.destroyForcibly() }

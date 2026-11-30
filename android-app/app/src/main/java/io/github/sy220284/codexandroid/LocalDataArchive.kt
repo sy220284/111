@@ -76,7 +76,9 @@ internal object LocalDataArchive {
             "暂存备份文件不属于允许迁移的数据"
         } }
 
-    internal data class ExportEntry(val name: String, val file: File, val root: File, val size: Long)
+    internal data class ExportEntry(val name: String, val file: File, val root: File, val source: BackupExportSource) {
+        val size get() = source.size
+    }
     internal data class ExportPlan(val entries: List<ExportEntry>)
 
     /** Validate the complete portable inventory before opening the chosen document. */
@@ -98,13 +100,14 @@ internal object LocalDataArchive {
                 val name = "$prefix/" + file.relativeTo(root).invariantSeparatorsPath
                 if (!validatePath(name)) return@forEach
                 validateExportFile(file, root)
-                val size = file.length()
+                val source = BackupExportSource.capture(file)
+                val size = source.size
                 if (entries.size >= MAX_FILES) throw IOException("数据文件数量超过备份上限")
                 if (size > MAX_FILE_BYTES || size > MAX_TOTAL_BYTES - total)
                     throw IOException("单文件超过 256 MiB 或总量超过 1 GiB，请整理工作区后重试")
                 require(name.length in 1..BackupIntegrity.MAX_NAME && name.none(Char::isISOControl) &&
                     name !in entries) { "备份路径无效或重复" }
-                entries[name] = ExportEntry(name, file, root, size)
+                entries[name] = ExportEntry(name, file, root, source)
                 total += size
             }
         }
@@ -129,12 +132,12 @@ internal object LocalDataArchive {
             archive.putNextEntry(ZipEntry("manifest.txt"))
             archive.write(ARCHIVE_MARKER.toByteArray(Charsets.UTF_8))
             archive.closeEntry()
-            for ((name, file, root, size) in plan.entries) {
+            for ((name, file, root, source) in plan.entries) {
                 validateExportFile(file, root)
-                require(file.length() == size) { "备份文件在导出前发生变化：" + file.name }
+                val size = source.size
                 val integrity = BackupIntegrity.Accumulator()
                 archive.putNextEntry(ZipEntry(name))
-                file.inputStream().buffered().use { input ->
+                source.read(file) { input ->
                     var fileSize = 0L
                     while (true) {
                         val n = input.read(bytes)

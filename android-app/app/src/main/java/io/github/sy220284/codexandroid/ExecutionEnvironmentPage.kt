@@ -55,9 +55,6 @@ internal object ExecutionEnvironmentConnectionPolicy {
  */
 @Composable
 fun EnvironmentsPage(vm: CodexViewModel, onRemoteTask: () -> Unit = {}) {
-    val results by vm.data.collectAsStateWithLifecycle()
-    val errors by vm.errors.collectAsStateWithLifecycle()
-    val loading by vm.loading.collectAsStateWithLifecycle()
     val session by vm.bridge.connectedSession.collectAsStateWithLifecycle()
     var remoteControl by remember { mutableStateOf(false) }
     var useRemote by rememberSaveable { mutableStateOf(false) }
@@ -80,6 +77,9 @@ fun EnvironmentsPage(vm: CodexViewModel, onRemoteTask: () -> Unit = {}) {
     val statusKey = "envStatus:$session:$targetId"
     val infoKey = "envInfo:$session:$targetId"
     val addKey = "environmentAdd:$session:$targetId"
+    val results by vm.data.collectEntries(statusKey, infoKey, addKey)
+    val errors by vm.errors.collectEntries(statusKey, infoKey, addKey)
+    val loading by vm.loading.collectRequestKeys(statusKey, infoKey, addKey, family = "environmentAdd:$session:")
     val statusBusy = statusKey in loading
     val infoBusy = infoKey in loading
     val writeBusy = loading.any { it.startsWith("environmentAdd:$session:") } ||

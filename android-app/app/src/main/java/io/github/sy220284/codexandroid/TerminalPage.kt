@@ -87,7 +87,9 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
             }
         }
     }
-    var confirm by remember { mutableStateOf(false) }
+    var confirmation by remember { mutableStateOf<TerminalExecutionConfirmation?>(null) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var input by rememberSaveable { mutableStateOf("") }
     val session by vm.terminalSession.collectProjection { TerminalControlState.from(it) }
     val outputState = vm.terminalSession.collectFrameState(session.processId)
@@ -103,6 +105,19 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
     var historicalError by remember(session.processId) { mutableStateOf("") }
     val activeWorkspace by vm.activeWorkspace.collectAsStateWithLifecycle()
     val activeThread by vm.activeThread.collectAsStateWithLifecycle()
+    val epoch by vm.bridge.connectedSession.collectAsStateWithLifecycle()
+    val account by vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle()
+    val switching by vm.threadSwitching.collectAsStateWithLifecycle()
+    fun beginConfirmation() {
+        if (command.isBlank() || vm.terminalSession.value.running || vm.terminalStarting.value ||
+            vm.threadSwitching.value || confirmation != null) return
+        confirmation = TerminalExecutionConfirmation(command.trim(), interactive, allowNetwork,
+            vm.activeWorkspace.value, vm.activeThread.value, vm.bridge.connectedSession.value,
+            vm.catalogWarmup.accountRevision.value)
+        // Both the IME action and the primary button enter the same confirmation path.
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
     val consoleScroll = key(session.processId) { rememberScrollState() }
     var readingMode by remember(session.processId) { mutableStateOf(ReadingViewportPolicy.Mode.Following) }
     var automaticConsoleScroll by remember(session.processId) { mutableStateOf(false) }
@@ -460,11 +475,7 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
                         },
                     maxLines = 5,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = {
-                        if (command.isNotBlank() && !session.running && !terminalStarting) {
-                            confirm = true
-                        }
-                    }),
+                    keyboardActions = KeyboardActions(onDone = { beginConfirmation() }),
                     enabled = !session.running
                 )
                 if (recentCommands.isNotEmpty()) {
@@ -520,9 +531,9 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
                 }, enabled = !session.running && !terminalStarting, modifier = Modifier.fillMaxWidth().testTag("terminal-agent-assist")) {
                     Text("交给 Codex 检查")
                 }
-                CodexPrimaryButton(onClick = { confirm = true },
-                    enabled = command.isNotBlank() && !session.running && !terminalStarting,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                CodexPrimaryButton(onClick = { beginConfirmation() },
+                    enabled = command.isNotBlank() && !session.running && !terminalStarting && !switching,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal-execute")) {
                     CodexIcon(CodexGlyph.PlayArrow, null)
                     Spacer(Modifier.width(8.dp))
                     Text(if (terminalStarting) "正在启动后台保护…" else "执行命令")
@@ -534,33 +545,36 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
     readerOutput?.let { (title, text) ->
         FullTextReaderDialog(title = title, text = text, onDismiss = { readerOutput = null })
     }
-    if (confirm) CodexConfirmDialog(
-        title = if (TerminalCommandPolicy.evaluate(command).dangerous) "高风险命令 · 二次确认" else "确认执行命令",
-        message = (TerminalCommandPolicy.evaluate(command).warning ?: "将由 Codex 在当前工作区执行以下命令。请检查执行内容及目录。") +
-            "\n\n" + TerminalSessionContract.ACCESS_NOTICE +
-            (if (interactive) " 交互会话后续输入同样具有该权限。" else ""),
-        detail = command + "\n\n执行位置：" +
-            File(activeWorkspace).relativeTo(File(vm.workingDirectory)).path
-                .takeIf { it != "." }?.let { "projects/" + it }.orEmpty()
-                .ifBlank { "projects/" } +
-            (if (interactive) "\n交互式 PTY 终端" else "\n流式命令") +
-            (if (allowNetwork) "\n本次允许联网" else "\n已请求限制联网（Android 系统级隔离未验证）"),
-        confirmLabel = if (TerminalCommandPolicy.evaluate(command).dangerous) "确认执行高风险命令" else "确认执行",
-        destructive = TerminalCommandPolicy.evaluate(command).dangerous,
-        onConfirm = {
-            val accepted = command.trim()
-            if (accepted.isNotBlank()) {
-                recentCommands = ArrayList(
-                    (listOf(accepted) + recentCommands.filterNot { it == accepted }).take(10)
-                )
-                historyPosition = TerminalHistoryPosition()
-                vm.startTerminalCommand(accepted, tty = interactive, networkEnabled = allowNetwork)
-                allowNetwork = false
-            }
-            confirm = false
-        },
-        onDismiss = { confirm = false }
-    )
+    confirmation?.let { approved ->
+        val sameOwner = approved.matches(activeWorkspace, activeThread, epoch, account, switching)
+        CodexConfirmDialog(
+            title = if (approved.risk.dangerous) "高风险命令 · 二次确认" else "确认执行命令",
+            message = (approved.risk.warning ?: "将由 Codex 在当前工作区执行以下命令。请检查执行内容及目录。") +
+                "\n\n" + TerminalSessionContract.ACCESS_NOTICE +
+                (if (approved.tty) " 交互会话后续输入同样具有该权限。" else "") +
+                (if (!sameOwner) "\n\n连接、账号或工作区已变化，请取消后重新确认。" else ""),
+            detail = approved.command + "\n\n执行位置：" +
+                File(approved.workspace).relativeTo(File(vm.workingDirectory)).path
+                    .takeIf { it != "." }?.let { "projects/" + it }.orEmpty()
+                    .ifBlank { "projects/" } +
+                (if (approved.tty) "\n交互式 PTY 终端" else "\n流式命令") +
+                (if (approved.network) "\n本次允许联网" else "\n已请求限制联网（Android 系统级隔离未验证）"),
+            confirmLabel = if (approved.risk.dangerous) "确认执行高风险命令" else "确认执行",
+            destructive = approved.risk.dangerous,
+            confirmEnabled = sameOwner && !session.running && !terminalStarting,
+            onConfirm = {
+                if (vm.startTerminalCommand(approved)) {
+                    recentCommands = ArrayList(
+                        (listOf(approved.command) + recentCommands.filterNot { it == approved.command }).take(10)
+                    )
+                    historyPosition = TerminalHistoryPosition()
+                    allowNetwork = false
+                }
+                confirmation = null
+            },
+            onDismiss = { confirmation = null }
+        )
+    }
 }
 
 

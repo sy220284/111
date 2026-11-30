@@ -39,6 +39,20 @@ internal fun <T> StateFlow<Map<String, T>>.collectEntries(vararg keys: String): 
     return key(subscription) { subscription.updates.collectAsStateWithLifecycle(initialValue = subscription.initial) }
 }
 
+/** Select exact request keys and an optional identity-scoped operation family. */
+internal fun requestKeys(active: Set<String>, selected: Set<String>, family: String? = null): Set<String> =
+    active.filterTo(linkedSetOf()) { it in selected || (family != null && it.startsWith(family)) }
+
+@Composable
+internal fun StateFlow<Set<String>>.collectRequestKeys(vararg keys: String, family: String? = null): State<Set<String>> {
+    val selected = keys.toSet()
+    val source = this
+    val subscription = remember(source, selected, family) {
+        source.uiSubscription { requestKeys(it, selected, family) }
+    }
+    return key(subscription) { subscription.updates.collectAsStateWithLifecycle(initialValue = subscription.initial) }
+}
+
 /** Source-only projection: output events must not redraw controls that only need a running flag. */
 @Composable
 internal fun <T, R> StateFlow<T>.collectProjection(project: (T) -> R): State<R> {

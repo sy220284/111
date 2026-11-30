@@ -848,16 +848,42 @@ class UiNavigationInstrumentedTest {
         assertTrue("空态不能超出终端输出容器", emptyPanel.bottom <= output.bottom + 8f)
         assertTrue("空态应保留结果区域扩展空间", emptyPanel.height <= output.height)
         captureRoute("terminal", "terminal-android.png")
-        rule.onNodeWithText("输入命令").performTextInput("pwd")
+        val command = rule.onNodeWithTag("terminal-command-input")
+        stableClick("terminal-command-input")
+        command.assertIsFocused()
+        assertRealSoftKeyboardOpen()
+        command.performTextReplacement("pwd")
+        command.assertTextContains("pwd")
         rule.runOnUiThread {
             val input = rule.activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             input.hideSoftInputFromWindow(rule.activity.window.decorView.windowToken, 0)
             rule.activity.currentFocus?.clearFocus()
         }
-        rule.waitForIdle()
-        rule.onNodeWithText("执行命令").performClick()
+        // Android can report idle while the platform IME is still animating.
+        // Wait for actual input ownership and settled insets before the single click.
+        var hiddenSince = 0L
         rule.waitUntil(5_000L) {
-            rule.onAllNodesWithText("确认执行命令").fetchSemanticsNodes().isNotEmpty()
+            val view = rule.activity.window.decorView
+            val hidden = androidx.core.view.ViewCompat.getRootWindowInsets(view)
+                ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == false
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (!hidden || !view.hasWindowFocus()) hiddenSince = 0L
+            else if (hiddenSince == 0L) hiddenSince = now
+            hiddenSince > 0L && now - hiddenSince >= 300L
+        }
+        stableClick("terminal-execute")
+        try {
+            rule.waitUntil(5_000L) {
+                rule.onAllNodesWithText("确认执行命令").fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (failure: Throwable) {
+            // Preserve failure and the actual semantics for root-cause diagnosis.
+            val view = rule.activity.window.decorView
+            val ime = androidx.core.view.ViewCompat.getRootWindowInsets(view)
+                ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime())
+            val roots = rule.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes()
+            throw AssertionError("终端确认未出现；IME=$ime；窗口焦点=${view.hasWindowFocus()}；根节点数=${roots.size}；" +
+                rule.onRoot(useUnmergedTree = true).printToString(), failure)
         }
         rule.onNodeWithText("确认执行命令").assertExists()
         rule.onNodeWithText("确认执行").assertExists()

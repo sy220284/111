@@ -360,8 +360,8 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startTerminalCommand(command: String, tty: Boolean = false, networkEnabled: Boolean = false) =
-        terminalTasks.startTerminalCommand(command, tty, networkEnabled)
+    internal fun startTerminalCommand(approved: TerminalExecutionConfirmation): Boolean =
+        terminalTasks.startTerminalCommand(approved)
     fun resizeTerminal(rows: Int, cols: Int) = terminalTasks.resizeTerminal(rows, cols)
     fun sendTerminalInput(line: String, afterSent: () -> Unit = {}) =
         terminalTasks.sendTerminalInput(line, afterSent)

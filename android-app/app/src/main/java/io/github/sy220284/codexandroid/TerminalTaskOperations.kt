@@ -23,35 +23,44 @@ internal class TerminalTaskOperations(
     private var commandOwner: Pair<String, TaskRequestOwner>? = null
     private fun ownerFor(id: String): TaskRequestOwner? = commandOwner?.takeIf { it.first == id }?.second
 
-    /** Terminal commands are always launched from an explicitly confirmed UI action. */
-    fun startTerminalCommand(command: String, tty: Boolean = false, networkEnabled: Boolean = false) {
+    /** The confirmed request is the sole input; never recapture another owner or workspace. */
+    fun startTerminalCommand(approved: TerminalExecutionConfirmation): Boolean {
+        fun currentOwner() = approved.executionOwner(activeWorkspace.value, vm.activeThread.value,
+            bridge.connectedSession.value, vm.catalogWarmup.accountRevision.value, vm.threadSwitching.value)
+        val owner = currentOwner()
+        if (owner == null) {
+            errors.value = errors.value + ("terminal" to "执行环境已变化或内核未连接，命令未执行，请重新确认")
+            return false
+        }
+        fun authorizedToSend() = currentOwner() == owner && vm.conversationState.value.remote == null
+        val command = approved.command
+        val tty = approved.tty
+        val networkEnabled = approved.network
         if (vm.conversationState.value.remote != null) {
             errors.value = errors.value + ("terminal" to "当前为远端任务，请在对话中交给远端智能体执行命令")
-            return
+            return false
         }
         if (!vm.globalWorkSnapshot().canStartNewTask) {
             errors.value = errors.value + ("terminal" to
                 "本机数据正在备份或恢复，完成后再执行终端命令")
-            return
+            return false
         }
         if (vm.connectionRestarter.busy.value) {
             errors.value = errors.value + ("terminal" to "正在重新连接内核，请稍后执行命令")
-            return
+            return false
         }
         if (terminalSession.value.running || vm.terminalStarting.value) {
             errors.value = errors.value + ("terminal" to "已有命令正在执行，请先停止或结束该命令")
-            return
+            return false
         }
         val cwd = try {
-            WorkspaceSelectionContract.validate(workspaceRoot, File(activeWorkspace.value))
+            WorkspaceSelectionContract.validate(workspaceRoot, File(approved.workspace))
                 .absolutePath
         } catch (error: Exception) {
             errors.value = errors.value + ("terminal" to
                 (error.message ?: "任务项目目录不可用，请重新选择"))
-            return
+            return false
         }
-        val owner = vm.captureTaskOwner()
-        if (owner == null) { errors.value = errors.value + ("terminal" to "运行核心尚未连接"); return }
         val id = UUID.randomUUID().toString()
         val args = TerminalSessionContract.execute(command, cwd, id, tty, networkEnabled)
         // Own the pending start synchronously: a second tap or global backup
@@ -64,12 +73,12 @@ internal class TerminalTaskOperations(
                 check(vm.globalWorkSnapshot().canStartNewTask) {
                     "备份或恢复正在进行，终端命令未启动"
                 }
-                owner.requireCurrent(vm)
+                check(authorizedToSend()) { "执行环境已变化，命令未执行，请重新确认" }
                 terminalSession.value = TerminalSessionState.start(id, command, tty, workspace = cwd)
                 vm.terminalStarting.value = false
                 errors.value = errors.value - "terminal"
                 terminalTranscript.begin(id)
-                val result = bridge.requestTerminalCommand(args, owner.epoch, { owner.current(vm) }) { output ->
+                val result = bridge.requestTerminalCommand(args, owner.epoch, ::authorizedToSend) { output ->
                     val active = terminalSession.value
                     if (active.processId == id && active.running) {
                         try {
@@ -103,6 +112,7 @@ internal class TerminalTaskOperations(
                 vm.terminalStarting.value = false
             }
         }
+        return true
     }
 
     fun resizeTerminal(rows: Int, cols: Int) {
