@@ -93,16 +93,18 @@ internal fun NativeRemoteBatchDeliveryDialog(vm: CodexViewModel, requests: List<
                             status = status + (request.target to "正在保存与回读校验")
                             handedOff = true
                             RemoteFileDelivery.save(vm, resolver, uri, payload,
-                                onVerified = { count -> status = status + (request.target to "校验 $count / ${payload.size} 字节") })
-                            complete = true
-                            verified = verified + request.target
-                            status = status + (request.target to "已保存 · 回读校验通过")
+                                onVerified = { count -> status = status + (request.target to "校验 $count / ${payload.size} 字节") },
+                                onCommitted = {
+                                    complete = true
+                                    verified = verified + request.target
+                                    status = status + (request.target to "已保存 · 回读校验通过")
+                                })
                         }
                     } catch (cancel: CancellationException) {
-                        status = status + (request.target to "已取消")
+                        if (!complete) status = status + (request.target to "已取消")
                         throw cancel
                     } catch (failure: Exception) {
-                        status = status + (request.target to ("失败：" + (failure.message ?: "文件交付失败")))
+                        if (!complete) status = status + (request.target to ("失败：" + (failure.message ?: "文件交付失败")))
                         if (!owns()) throw failure
                     } finally {
                         // Before save takes ownership of the newly created child, this caller

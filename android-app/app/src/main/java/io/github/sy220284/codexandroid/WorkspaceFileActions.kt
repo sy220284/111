@@ -23,6 +23,9 @@ internal fun defaultWorkspaceContentName(kind: String, occupied: Set<String>): S
 internal class WorkspaceNameConflict(val requestedName: String, val suggestedName: String) :
     IOException("名称“$requestedName”已被占用，请确认其他名称后重试")
 
+internal class WorkspaceEditConflict(val diskText: String) :
+    IOException("文件已被其他操作修改，草稿已保留，请核对当前版本")
+
 /**
  * All workspace edits stay under the app-owned projects root.
  * File operations are independent of Compose and can be tested on the JVM.
@@ -199,9 +202,8 @@ object WorkspaceFileActions {
             saveTextAtomically(root, file, draft) {
                 // Stage the complete replacement first, then compare at the commit boundary.
                 // This removes the former write-preparation window between validation and rename.
-                require(readEditableText(root, file) == expected) {
-                    "文件已被其他操作修改，草稿仍保留。请复制草稿并重新打开文件后合并修改"
-                }
+                val current = readEditableText(root, file)
+                if (current != expected) throw WorkspaceEditConflict(current)
             }
         }
     }

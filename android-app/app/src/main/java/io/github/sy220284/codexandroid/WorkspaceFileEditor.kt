@@ -113,6 +113,9 @@ internal fun FileEditor(file: File, root: File, onBack: () -> Unit) {
                         scope.launch {
                             try {
                                 AppDataTransfer.mutateLocal {
+                                    // Persist before attempting replacement: a failed save or
+                                    // process death must not lose the user's edited text.
+                                    store.save(root, file, WorkspaceEditorDraft(expected, submitted))
                                     WorkspaceFileActions.saveEditableText(root, file, expected, submitted)
                                     store.clear(root, file)
                                 }
@@ -122,6 +125,11 @@ internal fun FileEditor(file: File, root: File, onBack: () -> Unit) {
                                 saved = true
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
+                            } catch (conflict: WorkspaceEditConflict) {
+                                original = conflict.diskText
+                                recovered = true
+                                recoveredConflict = submitted != conflict.diskText
+                                failure = conflict.message
                             } catch (error: Exception) {
                                 failure = PresentationPolicy.readableError(error.message ?: "保存失败")
                             } finally {

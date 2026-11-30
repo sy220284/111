@@ -50,8 +50,8 @@ internal fun NativeRemoteDeliveryDialog(vm: CodexViewModel, request: RemoteDeliv
             operation = scope.launch {
                 try {
                     RemoteFileDelivery.save(vm, context.contentResolver, uri, payload,
-                        onVerified = { count -> verifiedBytes = count }, onWritten = { verifying = true })
-                    saved = true
+                        onVerified = { count -> verifiedBytes = count }, onWritten = { verifying = true },
+                        onCommitted = { saved = true })
                 }
                 catch (cancel: CancellationException) { throw cancel }
                 catch (failure: Exception) { error = failure.message ?: "文件保存失败" }

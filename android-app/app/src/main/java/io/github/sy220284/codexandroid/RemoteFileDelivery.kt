@@ -3,6 +3,8 @@ package io.github.sy220284.codexandroid
 import android.content.ContentResolver
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
@@ -220,21 +222,36 @@ internal object RemoteFileDelivery {
     }
 
     suspend fun save(vm: CodexViewModel, resolver: ContentResolver, destination: Uri, payload: Payload,
-        onVerified: suspend (Long) -> Unit = {}, onWritten: suspend () -> Unit = {}) {
-        payload.ticket.acquireSave().use {
-            AppDataTransfer.withLocalMutation {
-        val ctx = coroutineContext
-        fun permit() {
-            ctx.ensureActive()
-            payload.ticket.requireActive()
-            check(payload.request.owns(vm)) { "文件交付授权已变化，须重新读取" }
-        }
-        VerifiedDocumentDelivery.saveNewDocument(resolver, destination, payload.entry.file, payload.size,
-            expectedHash = payload.sha256, permit = ::permit,
-            beforeWrite = { payload.ticket.store.verify(payload.entry, ::permit) },
-            onWritten = { withContext(Dispatchers.Main.immediate) { permit(); onWritten() } },
-            onVerified = { count -> withContext(Dispatchers.Main.immediate) { permit(); onVerified(count) } })
+        onVerified: suspend (Long) -> Unit = {}, onWritten: suspend () -> Unit = {},
+        onCommitted: suspend () -> Unit = {}) {
+        var handedOff = false
+        try {
+            payload.ticket.acquireSave().use {
+                AppDataTransfer.withLocalMutation {
+                    val ctx = coroutineContext
+                    fun permit() {
+                        ctx.ensureActive()
+                        payload.ticket.requireActive()
+                        check(payload.request.owns(vm)) { "文件交付授权已变化，须重新读取" }
+                    }
+                    handedOff = true
+                    VerifiedDocumentDelivery.saveNewDocument(resolver, destination, payload.entry.file, payload.size,
+                        expectedHash = payload.sha256, permit = ::permit,
+                        beforeWrite = { payload.ticket.store.verify(payload.entry, ::permit) },
+                        onWritten = { withContext(Dispatchers.Main.immediate) { permit(); onWritten() } },
+                        onVerified = { count -> withContext(Dispatchers.Main.immediate) { permit(); onVerified(count) } },
+                        onCommitted = { withContext(NonCancellable + Dispatchers.Main.immediate) { onCommitted() } })
+                }
             }
+        } catch (failure: Exception) {
+            if (!handedOff) {
+                val removed = withContext(NonCancellable + Dispatchers.IO) {
+                    VerifiedDocumentDelivery.discardNewDocument(resolver, destination)
+                }
+                if (!removed && failure !is CancellationException)
+                    throw java.io.IOException((failure.message ?: "文件交付失败") + "；未完成文件无法清理", failure)
+            }
+            throw failure
         }
     }
 }

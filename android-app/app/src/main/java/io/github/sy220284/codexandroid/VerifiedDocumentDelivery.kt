@@ -8,6 +8,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -83,18 +84,26 @@ internal object VerifiedDocumentDelivery {
 
     suspend fun saveNewDocument(resolver: ContentResolver, uri: Uri, file: File, size: Long,
         expectedHash: String? = null, permit: () -> Unit, beforeWrite: () -> Unit = {},
-        onWritten: suspend () -> Unit = {}, onVerified: suspend (Long) -> Unit = {}) = withContext(Dispatchers.IO) {
+        onWritten: suspend () -> Unit = {}, onVerified: suspend (Long) -> Unit = {},
+        onCommitted: suspend () -> Unit = {}) {
         require(uri.scheme == "content") { "请选择系统文档保存位置" }
+        var committed = false
         try {
-            permit()
-            beforeWrite()
-            transfer(size, expectedHash,
-                source = { Files.newInputStream(file.toPath(), NOFOLLOW_LINKS) },
-                write = { requireNotNull(resolver.openOutputStream(uri, "wt")) { "无法打开保存位置" } },
-                read = { requireNotNull(resolver.openInputStream(uri)) { "无法回读保存文件" } },
-                permit = permit, onWritten = onWritten, onVerified = onVerified)
+            withContext(Dispatchers.IO) {
+                permit()
+                beforeWrite()
+                transfer(size, expectedHash,
+                    source = { Files.newInputStream(file.toPath(), NOFOLLOW_LINKS) },
+                    write = { requireNotNull(resolver.openOutputStream(uri, "wt")) { "无法打开保存位置" } },
+                    read = { requireNotNull(resolver.openInputStream(uri)) { "无法回读保存文件" } },
+                    permit = permit, onWritten = onWritten, onVerified = onVerified)
+                // Commit is the completed read-back, not the caller's dispatcher return.
+                committed = true
+                withContext(NonCancellable) { onCommitted() }
+            }
         } catch (failure: Exception) {
-            val removed = discardNewDocument(resolver, uri)
+            if (committed) throw failure
+            val removed = withContext(NonCancellable + Dispatchers.IO) { discardNewDocument(resolver, uri) }
             if (failure is CancellationException) throw failure
             val suffix = if (removed) "；未完成文件已清理" else "；所选位置可能留有未完成文件，请检查后重试"
             throw IOException((failure.message ?: "文件交付失败") + suffix, failure)
