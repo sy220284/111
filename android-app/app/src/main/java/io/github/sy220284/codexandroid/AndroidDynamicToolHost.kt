@@ -2,8 +2,10 @@ package io.github.sy220284.codexandroid
 
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,7 +14,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,17 +58,19 @@ internal class AndroidDynamicToolHost(
         // The application scope owns this host so background work survives Activity recreation.
         hostScope.launch(Dispatchers.IO) {
             try {
-                val response = try {
-                    val executor = AndroidDynamicToolExecutor(vm.bridge.events) { method, params, epoch, timeout ->
-                        check(epoch == owner.epoch) { "动态工具请求连接已变化" }
-                        owner.request(vm, method, params, timeout)
+                val response = runWhileDynamicToolPromptActive(prompt, vm.bridge.prompts) {
+                    try {
+                        val executor = AndroidDynamicToolExecutor(vm.bridge.events) { method, params, epoch, timeout ->
+                            check(epoch == owner.epoch) { "动态工具请求连接已变化" }
+                            owner.request(vm, method, params, timeout)
+                        }
+                        executor.execute(prompt)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        AndroidDynamicToolContract.failure(failure.message ?: "Android 宿主工具执行失败")
                     }
-                    executor.execute(prompt)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    AndroidDynamicToolContract.failure(failure.message ?: "Android 宿主工具执行失败")
-                }
+                } ?: return@launch
                 owner.requireCurrent(vm)
                 vm.bridge.answer(prompt, response, sendPermit = { owner.current(vm) })
             } catch (cancelled: CancellationException) {
@@ -74,6 +81,28 @@ internal class AndroidDynamicToolHost(
         }
     }
 
+}
+
+/** The native core resolves a cancelled host request by removing it from the
+ * authoritative prompt list. Cancel the Android operation at that same point
+ * so no later RPC in a multi-step dynamic tool can be submitted. */
+internal suspend fun <T> runWhileDynamicToolPromptActive(prompt: ServerPrompt,
+    prompts: StateFlow<List<ServerPrompt>>, execute: suspend () -> T): T? = coroutineScope {
+    if (prompt !in prompts.value) return@coroutineScope null
+    val operation = async(start = CoroutineStart.UNDISPATCHED) { execute() }
+    val resolved = async(start = CoroutineStart.UNDISPATCHED) {
+        prompts.first { prompt !in it }
+    }
+    select {
+        operation.onAwait { result ->
+            resolved.cancel()
+            result
+        }
+        resolved.onAwait {
+            operation.cancelAndJoin()
+            null
+        }
+    }
 }
 
 internal class AndroidDynamicToolExecutor(
@@ -438,6 +467,7 @@ internal class AndroidDynamicToolExecutor(
         copyIfPresent(resumed, start, "approvalPolicy")
         copyIfPresent(resumed, start, "approvalsReviewer")
         copyIfPresent(resumed, start, "runtimeWorkspaceRoots")
+        copyIfPresent(resumed, start, "environments")
         copyIfPresent(source, start, "projectId")
         start.put("ephemeral", false)
         if (source.optString("historyMode") == "paginated") start.put("historyMode", "paginated")
