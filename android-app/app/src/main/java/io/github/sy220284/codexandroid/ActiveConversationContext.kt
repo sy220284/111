@@ -21,6 +21,12 @@ data class ActiveConversationContext(
     val source: ConversationSourceIdentity? = null
 ) {
     val header get() = ConversationHeader(workspace, threadId, turnId, running, diff, remote)
+
+    /** A blank local draft has no server owner yet and is safe to render. Any
+     * conversation content requires the authenticated account/session stamp. */
+    fun displayOwnedBy(session: Long?, account: Long): Boolean =
+        source?.matches(session, account) == true ||
+            (source == null && threadId == null && turnId == null && !running && timeline.isEmpty())
 }
 data class ConversationSourceIdentity(val session: Long, val account: Long) {
     fun matches(session: Long?, account: Long): Boolean = this.session == session && this.account == account
