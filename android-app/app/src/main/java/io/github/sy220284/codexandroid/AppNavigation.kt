@@ -402,16 +402,21 @@ fun CodexShell(vm: CodexViewModel) {
                         // Only the current page participates in semantics and input.
                         // This prevents stale search fields and buttons from remaining
                         // interactive during rapid settings / feature navigation.
-                        CodexRouteEntrance(selected, reduceMotion) {
-                            pageStateHolder.SaveableStateProvider(selected) {
-                                CompositionLocalProvider(LocalWorkPageTitle provides page.title,
-                                    LocalWorkPageExplanation provides registerPageExplanation,
-                                    LocalCodexProtectedTop provides inset.calculateTopPadding()) {
-                                    // Native account-scoped pages must re-read their authority;
-                                    // keep local editors, terminal transcript and composer drafts intact.
-                                    val nativeScoped = selected !in setOf("chat", "files", "terminal", "appearance", "about", "settings")
-                                    key(if (nativeScoped) accountRevision else null, if (nativeScoped) coreSession else null) {
-                                        PageContent(selected, vm, move)
+                        // A route change replaces the complete semantics/layout owner.
+                        // Saved state survives through the holder, while no node from the
+                        // previous page can remain visible to Android accessibility.
+                        key(selected) {
+                            CodexRouteEntrance(selected, reduceMotion) {
+                                pageStateHolder.SaveableStateProvider(selected) {
+                                    CompositionLocalProvider(LocalWorkPageTitle provides page.title,
+                                        LocalWorkPageExplanation provides registerPageExplanation,
+                                        LocalCodexProtectedTop provides inset.calculateTopPadding()) {
+                                        // Native account-scoped pages must re-read their authority;
+                                        // keep local editors, terminal transcript and composer drafts intact.
+                                        val nativeScoped = selected !in setOf("chat", "files", "terminal", "appearance", "about", "settings")
+                                        key(if (nativeScoped) accountRevision else null, if (nativeScoped) coreSession else null) {
+                                            PageContent(selected, vm, move)
+                                        }
                                     }
                                 }
                             }
