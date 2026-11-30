@@ -19,6 +19,7 @@ use core_test_support::responses::sse;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::local_requests;
+use core_test_support::test_codex::run_test_with_large_stack;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
 use pretty_assertions::assert_eq;
@@ -80,8 +81,15 @@ async fn websocket_fallback_switches_to_http_on_upgrade_required_connect() -> Re
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn websocket_fallback_switches_to_http_after_retries_exhausted() -> Result<()> {
+#[test]
+fn websocket_fallback_switches_to_http_after_retries_exhausted() -> Result<()> {
+    run_test_with_large_stack(
+        "websocket_fallback_switches_to_http_after_retries_exhausted",
+        run_websocket_fallback_switches_to_http_after_retries_exhausted,
+    )
+}
+
+async fn run_websocket_fallback_switches_to_http_after_retries_exhausted() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
@@ -101,13 +109,8 @@ async fn websocket_fallback_switches_to_http_after_retries_exhausted() -> Result
             config.model_provider.request_max_retries = Some(0);
         }
     });
-    eprintln!("retry-stack: building real core fixture");
-    let test = Box::pin(builder.build(&server)).await?;
-    eprintln!("retry-stack: core fixture ready");
-    let submission = test.submit_turn("hello");
-    eprintln!("retry-stack: submission future bytes={}", std::mem::size_of_val(&submission));
-    Box::pin(submission).await?;
-    eprintln!("retry-stack: turn completed");
+    let test = builder.build(&server).await?;
+    test.submit_turn("hello").await?;
 
     let requests = server.received_requests().await.unwrap_or_default();
     let websocket_attempts = requests
@@ -254,8 +257,15 @@ async fn websocket_fallback_hides_first_websocket_retry_stream_error() -> Result
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn websocket_fallback_is_sticky_across_turns() -> Result<()> {
+#[test]
+fn websocket_fallback_is_sticky_across_turns() -> Result<()> {
+    run_test_with_large_stack(
+        "websocket_fallback_is_sticky_across_turns",
+        run_websocket_fallback_is_sticky_across_turns,
+    )
+}
+
+async fn run_websocket_fallback_is_sticky_across_turns() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
