@@ -141,6 +141,9 @@ fun CodexShell(vm: CodexViewModel) {
         firstThreadStarting, switching
     )
     var activeSheet by remember { mutableStateOf<String?>(null) }
+    SideEffect {
+        LocalCrashReporter.recordNavigation(selected, drawer.isOpen, drawer.isAnimationRunning, activeSheet)
+    }
     // A destination is added to the return stack only when it becomes the actual page.
     fun commitPage(destination: String) {
         if (NavigationPolicy.canonicalRoute(savedRoute) != destination) {
@@ -437,7 +440,7 @@ fun CodexShell(vm: CodexViewModel) {
                     drawerContentColor = Ink.parchment
                 ) {
                     // Keep the fixed chrome and sheet geometry mounted. The
-                    // directory owns a reusable, account-scoped active subtree.
+                    // directory owns an account-scoped active subtree, disposed on close.
                     Box(Modifier.fillMaxWidth().fillMaxHeight()
                         .focusProperties { onEnter = { if (!drawerOwnsInput) cancelFocusChange() } }
                         .focusGroup()) {
