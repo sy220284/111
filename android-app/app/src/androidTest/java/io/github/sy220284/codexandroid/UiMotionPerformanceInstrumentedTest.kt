@@ -90,6 +90,19 @@ class UiMotionPerformanceInstrumentedTest {
             }
         }
         if (root != null) try { describe(root, 0) } finally { root.recycle() }
+        // Only read diagnostics after a failure, outside the measured input path.
+        // The tag contains route/dispatch state, never task or account content.
+        evidence.append("\nBack dispatch evidence (current process):\n")
+        try {
+            val log = instrumentation.uiAutomation.executeShellCommand(
+                "logcat -d --pid=${android.os.Process.myPid()} -s CodexNavigation:D")
+            val trace = android.os.ParcelFileDescriptor.AutoCloseInputStream(log)
+                .bufferedReader().use { it.readText() }
+            evidence.append(trace.takeLast(16000))
+            if (trace.isBlank()) evidence.append("No navigation dispatch records")
+        } catch (failure: Exception) {
+            evidence.append("Navigation dispatch evidence unavailable: ").append(failure.message)
+        }
         File(folder, "ui-motion-failure.txt").writeText(evidence.toString())
         captureFailureDisplayScreenshot("ui-motion-failure.png")
         throw AssertionError("Actual accessibility label did not become visible: $label; $evidence")
