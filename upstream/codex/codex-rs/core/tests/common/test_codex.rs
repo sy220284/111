@@ -809,9 +809,9 @@ impl TestCodexBuilder {
         test_env: TestEnv,
         include_local_environment: bool,
     ) -> anyhow::Result<TestCodex> {
-        let (config, fallback_cwd) = self
-            .prepare_config(base_url, &home, test_env.cwd().clone())
-            .await?;
+        let (config, fallback_cwd) = Box::pin(
+            self.prepare_config(base_url, &home, test_env.cwd().clone())
+        ).await?;
         let exec_server_url = self
             .exec_server_url
             .clone()
@@ -1196,7 +1196,7 @@ impl TestCodex {
     }
 
     pub async fn submit_turn(&self, prompt: &str) -> Result<()> {
-        self.submit_turn_with_permission_profile(prompt, PermissionProfile::Disabled)
+        Box::pin(self.submit_turn_with_permission_profile(prompt, PermissionProfile::Disabled))
             .await
     }
 

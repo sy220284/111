@@ -101,9 +101,13 @@ async fn websocket_fallback_switches_to_http_after_retries_exhausted() -> Result
             config.model_provider.request_max_retries = Some(0);
         }
     });
-    let test = builder.build(&server).await?;
-
-    test.submit_turn("hello").await?;
+    eprintln!("retry-stack: building real core fixture");
+    let test = Box::pin(builder.build(&server)).await?;
+    eprintln!("retry-stack: core fixture ready");
+    let submission = test.submit_turn("hello");
+    eprintln!("retry-stack: submission future bytes={}", std::mem::size_of_val(&submission));
+    Box::pin(submission).await?;
+    eprintln!("retry-stack: turn completed");
 
     let requests = server.received_requests().await.unwrap_or_default();
     let websocket_attempts = requests

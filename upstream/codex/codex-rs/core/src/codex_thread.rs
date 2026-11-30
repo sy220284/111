@@ -861,13 +861,15 @@ impl CodexThread {
             request,
             turn_extension_init,
         } = request.into();
-        self.submit_resolved_turn_input_with_mode(
+        // Avoid embedding media resolution and turn admission in caller frames.
+        let request = Box::pin(resolve_client_turn_input(request)).await?;
+        Box::pin(self.submit_resolved_turn_input_with_mode(
             WithTurnExtensionData {
-                request: resolve_client_turn_input(request).await?,
+                request,
                 turn_extension_init,
             },
             mode,
-        )
+        ))
         .await
     }
 

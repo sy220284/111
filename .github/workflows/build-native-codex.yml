@@ -506,8 +506,11 @@ jobs:
           export CARGO_BUILD_JOBS
           cargo test --locked -p codex-model-provider --lib catalog_deadline_returns_request_timeout 2>&1 | tee "$RUNNER_TEMP/catalog-timeout-tests.log"
           grep -F "catalog_deadline_returns_request_timeout ... ok" "$RUNNER_TEMP/catalog-timeout-tests.log"
-          cargo test --locked -p codex-core --test all websocket_fallback_switches_to_http_after_retries_exhausted 2>&1 | tee "$RUNNER_TEMP/response-retry-tests.log"
-          grep -F "websocket_fallback_switches_to_http_after_retries_exhausted ... ok" "$RUNNER_TEMP/response-retry-tests.log"
+          cargo test --locked -p codex-core --test all websocket_fallback_switches_to_http_after_retries_exhausted -- --nocapture 2>&1 | tee "$RUNNER_TEMP/response-retry-tests.log"
+          grep -F "retry-stack: turn completed" "$RUNNER_TEMP/response-retry-tests.log"
+          grep -F "test result: ok. 1 passed; 0 failed;" "$RUNNER_TEMP/response-retry-tests.log"
+          cargo test --locked -p codex-core --test all websocket_fallback_is_sticky_across_turns 2>&1 | tee "$RUNNER_TEMP/response-retry-sticky-tests.log"
+          grep -F "websocket_fallback_is_sticky_across_turns ... ok" "$RUNNER_TEMP/response-retry-sticky-tests.log"
           cargo test --locked -p codex-rollout --lib filesystem_repair_ 2>&1 | tee "$RUNNER_TEMP/rollout-repair-tests.log"
           grep -F "filesystem_repair_updates_only_moved_identical_rollout ... ok" "$RUNNER_TEMP/rollout-repair-tests.log"
           grep -F "filesystem_repair_preserves_existing_rollout_path ... ok" "$RUNNER_TEMP/rollout-repair-tests.log"
