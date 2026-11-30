@@ -6,6 +6,42 @@ from run_ui_device_checks import parse_instrumentation, assert_device, clear_dev
 
 
 class DeviceEvidenceTest(unittest.TestCase):
+    def test_motion_visibility_evidence_is_kept_by_execution(self):
+        import tempfile
+        from pathlib import Path
+        from subprocess import CompletedProcess
+        from run_ui_motion_checks import capture_visibility_evidence, clear_visibility_evidence
+        from run_ui_device_checks import DEVICE_ROOT
+
+        with tempfile.TemporaryDirectory() as folder:
+            measured = str(Path(folder) / "ui-motion-failure")
+            sampled = measured + ".profile"
+            payload = {"txt": b"original tree", "png": b"original screenshot"}
+
+            def pull(command, **kwargs):
+                suffix = command[2].rsplit(".", 1)[-1]
+                data = payload.get(suffix)
+                if data is None:
+                    return CompletedProcess(command, 1)
+                Path(command[3]).write_bytes(data)
+                return CompletedProcess(command, 0)
+
+            with patch("run_ui_motion_checks.subprocess.run", side_effect=pull):
+                self.assertEqual([measured + ".txt", measured + ".png"],
+                                 capture_visibility_evidence(measured))
+                payload = {"txt": b"diagnostic tree"}
+                Path(sampled + ".png").write_bytes(b"stale screenshot")
+                self.assertEqual([sampled + ".txt"], capture_visibility_evidence(sampled))
+                self.assertEqual(b"original tree", Path(measured + ".txt").read_bytes())
+                self.assertEqual(b"original screenshot", Path(measured + ".png").read_bytes())
+                self.assertEqual(b"diagnostic tree", Path(sampled + ".txt").read_bytes())
+                self.assertFalse(Path(sampled + ".png").exists())
+
+            with patch("run_ui_motion_checks.adb") as adb:
+                clear_visibility_evidence()
+                adb.assert_called_once_with("shell", "rm", "-f",
+                    DEVICE_ROOT + "/ui-motion-failure.txt", DEVICE_ROOT + "/ui-motion-failure.png")
+
     def test_bounded_diagnostic_retains_partial_output_and_cannot_pass(self):
         import sys
         import tempfile
