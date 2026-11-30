@@ -35,7 +35,6 @@ internal class TerminalTaskOperations(
         fun authorizedToSend() = currentOwner() == owner && vm.conversationState.value.remote == null
         val command = approved.command
         val tty = approved.tty
-        val networkEnabled = approved.network
         if (vm.conversationState.value.remote != null) {
             errors.value = errors.value + ("terminal" to "当前为远端任务，请在对话中交给远端智能体执行命令")
             return false
@@ -62,7 +61,7 @@ internal class TerminalTaskOperations(
             return false
         }
         val id = UUID.randomUUID().toString()
-        val args = TerminalSessionContract.execute(command, cwd, id, tty, networkEnabled)
+        val args = TerminalSessionContract.execute(command, cwd, id, tty)
         // Own the pending start synchronously: a second tap or global backup
         // cannot overtake Android's asynchronous foreground-service creation.
         vm.terminalStarting.value = true
