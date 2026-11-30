@@ -96,6 +96,8 @@ class AndroidDynamicToolExecutorTest {
             .put("writableRoots", JSONArray().put("/work"))
             .put("networkAccess", false).put("excludeTmpdirEnvVar", false)
             .put("excludeSlashTmp", false)
+        val environments = JSONArray().put(JSONObject().put("environmentId", "remote-a")
+            .put("cwd", "/work").put("runtimeWorkspaceRoots", JSONArray().put("/work")))
         val executor = AndroidDynamicToolExecutor { method, params, _, _ ->
             calls += method to JSONObject(params.toString())
             when (method) {
@@ -108,6 +110,7 @@ class AndroidDynamicToolExecutorTest {
                     .put("approvalPolicy", JSONObject().put("type", "on-request"))
                     .put("approvalsReviewer", JSONObject().put("type", "default"))
                     .put("sandbox", sandbox).put("runtimeWorkspaceRoots", JSONArray().put("/work"))
+                    .put("environments", environments)
                 "thread/start" -> JSONObject().put("thread", JSONObject().put("id", "child-1"))
                 "thread/name/set" -> JSONObject()
                 "turn/start" -> JSONObject().put("turn", JSONObject().put("id", "turn-child"))
@@ -125,6 +128,8 @@ class AndroidDynamicToolExecutorTest {
         assertEquals("workspace-write", start.getString("sandbox"))
         assertEquals("project-1", start.getString("projectId"))
         assertEquals("gpt-6", start.getString("model"))
+        assertEquals("remote-a", start.getJSONArray("environments")
+            .getJSONObject(0).getString("environmentId"))
         assertEquals("codex_android", start.getJSONArray("dynamicTools")
             .getJSONObject(0).getString("name"))
         assertTrue(calls.first { it.first == "thread/resume" }.second.getBoolean("excludeTurns"))
