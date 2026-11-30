@@ -70,7 +70,8 @@ internal fun CodexViewModel.selectConversation(id: String, forceReload: Boolean,
                 history.getJSONObject("thread").optString("projectId").takeIf { it.isNotBlank() },
                 id, execution?.turnId, execution != null,
                 IndexedTimeline.from(liveTimelines.restore(id, newest)), ThreadDiffHistory.latest(turns),
-                ComposerProviderScope.provider(history.getJSONObject("thread").optString("modelProvider")), remote)
+                ComposerProviderScope.provider(history.getJSONObject("thread").optString("modelProvider")), remote,
+                ConversationSourceIdentity(owner.epoch, owner.account))
             answerVersions.select(id); sessions.markRead(id, false, history.optJSONObject("readState"))
             onOpened?.invoke()
         } catch (failure: Exception) {
