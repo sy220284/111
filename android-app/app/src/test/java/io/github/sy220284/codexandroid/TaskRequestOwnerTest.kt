@@ -23,18 +23,21 @@ class TaskRequestOwnerTest {
             workspace = "/workspace/a",
             projectId = "project-a",
             threadId = "thread-a",
-            environment = "remote-a|https://remote.example|/workspace/a"
+            environment = "remote-a|https://remote.example|/workspace/a",
+            conversationEpoch = 9L
         )
-        assertTrue(operation.matches(42L, 7L, "/workspace/a", "project-a", "thread-a",
+        assertTrue(operation.matches(42L, 7L, 9L, "/workspace/a", "project-a", "thread-a",
             "remote-a|https://remote.example|/workspace/a"))
-        assertFalse(operation.matches(42L, 7L, "/workspace/b", "project-a", "thread-a",
+        assertFalse(operation.matches(42L, 7L, 10L, "/workspace/a", "project-a", "thread-a",
             "remote-a|https://remote.example|/workspace/a"))
-        assertFalse(operation.matches(42L, 7L, "/workspace/a", "project-b", "thread-a",
+        assertFalse(operation.matches(42L, 7L, 9L, "/workspace/b", "project-a", "thread-a",
             "remote-a|https://remote.example|/workspace/a"))
-        assertFalse(operation.matches(42L, 7L, "/workspace/a", "project-a", "thread-b",
+        assertFalse(operation.matches(42L, 7L, 9L, "/workspace/a", "project-b", "thread-a",
             "remote-a|https://remote.example|/workspace/a"))
-        assertFalse(operation.matches(42L, 7L, "/workspace/a", "project-a", "thread-a", null))
-        assertFalse(operation.matches(42L, 8L, "/workspace/a", "project-a", "thread-a",
+        assertFalse(operation.matches(42L, 7L, 9L, "/workspace/a", "project-a", "thread-b",
+            "remote-a|https://remote.example|/workspace/a"))
+        assertFalse(operation.matches(42L, 7L, 9L, "/workspace/a", "project-a", "thread-a", null))
+        assertFalse(operation.matches(42L, 8L, 9L, "/workspace/a", "project-a", "thread-a",
             "remote-a|https://remote.example|/workspace/a"))
     }
 
