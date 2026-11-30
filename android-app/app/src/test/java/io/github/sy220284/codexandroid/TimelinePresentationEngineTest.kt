@@ -7,6 +7,7 @@ class TimelinePresentationEngineTest {
     @Test fun pageReentryReusesCompletedProjectionAndIdentityChangeInvalidates() = kotlinx.coroutines.runBlocking {
         val owner = TimelinePresentationOwner()
         val frame = ActiveConversationContext("/workspace", threadId = "thread",
+            source = ConversationSourceIdentity(2, 1),
             timeline = IndexedTimeline.from(listOf(TimelineItem("a", "agentMessage", "内容", "completed", turnId = "turn"))))
         val id = TimelinePresentationIdentity(1, 2, "thread", 3)
         assertNull(owner.prepared(id, frame, false))
@@ -19,6 +20,8 @@ class TimelinePresentationEngineTest {
         assertNull(owner.prepared(id.copy(session = 4), frame, false))
         assertNull(owner.prepared(id.copy(epoch = 5), frame, false))
         assertNull(owner.prepared(id.copy(thread = "other"), frame, false))
+        assertNull(owner.prepared(id, frame.copy(source = ConversationSourceIdentity(2, 9)), false))
+        assertNull(owner.prepared(id, frame.copy(source = ConversationSourceIdentity(8, 1)), false))
         val revised = frame.copy(timeline = IndexedTimeline.from(listOf(
             TimelineItem("a", "agentMessage", "离开页面后的新内容", "completed", turnId = "turn"))))
         assertNull(owner.prepared(id, revised, false))
