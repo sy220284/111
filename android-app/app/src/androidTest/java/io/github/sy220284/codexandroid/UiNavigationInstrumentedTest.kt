@@ -515,17 +515,43 @@ class UiNavigationInstrumentedTest {
     }
 
     @Test fun repeatedDrawerNavigationReturnsToChatAndDisposesClosedSurface() {
-        repeat(4) {
-            rule.onNodeWithContentDescription("打开侧边导航").performClick()
-            rule.onNodeWithTag("sidebar-thread-list").assertExists()
-            rule.onNodeWithTag("nav-settings").performClick()
-            rule.onNodeWithTag("work-route-settings").assertIsDisplayed()
-            rule.onNodeWithTag("settings-engine-overview").assertExists()
-            rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
-            pressSystemBack()
-            rule.onNodeWithTag("work-route-chat").assertIsDisplayed()
-            rule.onNodeWithTag("conversation-composer").assertIsDisplayed()
-            rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
+        val vm = (rule.activity.application as CodexApplication).session
+        val oldMotion = UiPreferences.reducedMotion.value
+        val oldDirectory = vm.data.value["sidebarThreads"]
+        fun directory(revision: Int): JSONObject = JSONObject().put("data", JSONArray().apply {
+            repeat(100) { i -> put(JSONObject().put("id", "layout-regression-$i")
+                .put("name", "布局回归 $i").put("updatedAt", 1000 - i + revision)) }
+        })
+        try {
+            rule.runOnUiThread { UiPreferences.setReducedMotion(false) }
+            repeat(6) { round ->
+                rule.runOnUiThread { vm.data.value = vm.data.value + ("sidebarThreads" to directory(round)) }
+                rule.onNodeWithContentDescription("打开侧边导航").performClick()
+                val list = rule.onNodeWithTag("sidebar-thread-list")
+                list.assertIsDisplayed()
+                rule.waitUntil(10_000L) {
+                    rule.onAllNodes(hasTestTag("sidebar-thread-list")).fetchSemanticsNodes().singleOrNull()
+                        ?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange) == true
+                }
+                // Start native lazy-list scrolling, publish a fresh directory,
+                // then close while layout/prefetch work can still be pending.
+                list.performTouchInput { swipeUp(durationMillis = 150) }
+                rule.runOnUiThread { vm.data.value = vm.data.value + ("sidebarThreads" to directory(round + 10)) }
+                rule.onNodeWithTag("nav-settings").performClick()
+                rule.onNodeWithTag("work-route-settings").assertIsDisplayed()
+                rule.onNodeWithTag("settings-engine-overview").assertExists()
+                rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
+                pressSystemBack()
+                rule.onNodeWithTag("work-route-chat").assertIsDisplayed()
+                rule.onNodeWithTag("conversation-composer").assertIsDisplayed()
+                rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
+            }
+        } finally {
+            rule.runOnUiThread {
+                UiPreferences.setReducedMotion(oldMotion)
+                vm.data.value = if (oldDirectory == null) vm.data.value - "sidebarThreads"
+                    else vm.data.value + ("sidebarThreads" to oldDirectory)
+            }
         }
     }
 
