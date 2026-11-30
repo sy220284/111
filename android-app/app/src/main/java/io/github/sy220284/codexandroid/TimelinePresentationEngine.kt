@@ -140,7 +140,15 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
     val session = vm.bridge.connectedSession.collectAsStateWithLifecycle().value
     val account = vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle().value
     return key(vm, thread, session, account) {
-        produceCodexUiState<TimelinePresentation?>(null, vm, thread, session, account, lifecycle) {
+        val initial = remember(vm, thread, session, account, lifecycle) {
+            val frame = vm.conversationState.value
+            if (frame.threadId == thread && vm.bridge.connectedSession.value == session &&
+                vm.catalogWarmup.accountRevision.value == account) {
+                vm.timelinePresentation.prepared(
+                    TimelinePresentationIdentity(account, session, thread, vm.timelineEpoch), frame, hasEarlier)
+            } else null
+        }
+        produceCodexUiState<TimelinePresentation?>(initial, vm, thread, session, account, lifecycle) {
             // Conflate immutable inputs; one frame gate after preparation avoids double cadence.
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(vm.conversationState, snapshotFlow { earlier }) { frame, older -> frame to older }
@@ -154,8 +162,11 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
                                 vm.timelineEpoch == epoch && vm.bridge.connectedSession.value == session &&
                                 vm.catalogWarmup.accountRevision.value == account
                             if (owns()) {
-                                withFrameNanos { }
-                                value = if (owns()) prepared else null
+                                // A retained, already visible exact snapshot needs no new frame gate.
+                                if (value !== prepared) {
+                                    withFrameNanos { }
+                                    value = if (owns()) prepared else null
+                                }
                             } else value = null
                         }
                 }
