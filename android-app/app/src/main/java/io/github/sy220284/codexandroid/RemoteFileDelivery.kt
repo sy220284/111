@@ -9,8 +9,8 @@ import kotlin.coroutines.coroutineContext
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.io.File
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 internal data class RemoteDeliveryRequest(val thread: String, val binding: RemoteExecutionBinding,
     val target: String, val epoch: Long, val revision: Long) {
@@ -103,8 +103,13 @@ internal object RemoteDirectory {
 
 internal object RemoteFileDelivery {
     const val METHOD = "android/remoteFile/readChunk"
-    private val lock = Mutex()
+    private val downloadAdmission = Semaphore(RemoteTransferPool.MAX_FILES)
+    private val poolMonitor = Any()
     private var checkpoints: RemoteTransferPool? = null
+
+    private fun pool(cacheDir: File): RemoteTransferPool = synchronized(poolMonitor) {
+        checkpoints ?: RemoteTransferPool(File(cacheDir, "remote-delivery")).also { checkpoints = it }
+    }
     data class Selection(val relative: String, val filename: String)
     data class Payload(val name: String, val size: Long, val sha256: String,
         internal val ticket: RemoteTransferPool.Ticket, internal val request: RemoteDeliveryRequest) : AutoCloseable {
@@ -132,7 +137,7 @@ internal object RemoteFileDelivery {
     }
     suspend fun load(vm: CodexViewModel, thread: String, binding: RemoteExecutionBinding,
         target: String, epoch: Long, revision: Long, cacheDir: File,
-        onProgress: suspend (Long, Long) -> Unit = { _, _ -> }): Payload = lock.withLock {
+        onProgress: suspend (Long, Long) -> Unit = { _, _ -> }): Payload = downloadAdmission.withPermit {
         val selected = selection(binding, target)
         val ownerRequest = RemoteDeliveryRequest(thread, binding, target, epoch, revision)
         val access = RemoteWorkspaceAccess(vm, ownerRequest)
@@ -168,7 +173,7 @@ internal object RemoteFileDelivery {
         val owner = org.json.JSONArray().put(epoch).put(revision).put(thread).put(binding.id).put(binding.endpoint)
             .put(binding.cwd).put(selected.relative).toString()
         check(owns()) { "远端会话或账号已变化" }
-        val pool = checkpoints ?: RemoteTransferPool(File(cacheDir, "remote-delivery")).also { checkpoints = it }
+        val pool = pool(cacheDir)
         // Publish the lease inside the IO block, so prompt cancellation on
         // return from withContext cannot lose the only reference to a live slot.
         var retained: RemoteTransferPool.Ticket? = null
@@ -215,8 +220,9 @@ internal object RemoteFileDelivery {
     }
 
     suspend fun save(vm: CodexViewModel, resolver: ContentResolver, destination: Uri, payload: Payload,
-        onVerified: suspend (Long) -> Unit = {}, onWritten: suspend () -> Unit = {}) = lock.withLock {
-        AppDataTransfer.withLocalMutation {
+        onVerified: suspend (Long) -> Unit = {}, onWritten: suspend () -> Unit = {}) {
+        payload.ticket.acquireSave().use {
+            AppDataTransfer.withLocalMutation {
         val ctx = coroutineContext
         fun permit() {
             ctx.ensureActive()
@@ -228,6 +234,7 @@ internal object RemoteFileDelivery {
             beforeWrite = { payload.ticket.store.verify(payload.entry, ::permit) },
             onWritten = { withContext(Dispatchers.Main.immediate) { permit(); onWritten() } },
             onVerified = { count -> withContext(Dispatchers.Main.immediate) { permit(); onVerified(count) } })
-    }
+            }
+        }
     }
 }

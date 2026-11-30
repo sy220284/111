@@ -18,7 +18,10 @@ internal class RemoteTransferPool(private val directory: File) {
         val entry: RemoteTransferCheckpoint.Entry,
         private val pool: RemoteTransferPool
     ) : AutoCloseable {
+        internal var closing = false
+        internal var saving = false
         fun requireActive() = pool.requireActive(this)
+        fun acquireSave(): AutoCloseable = pool.acquireSave(this)
         override fun close() = pool.release(this)
     }
 
@@ -32,11 +35,33 @@ internal class RemoteTransferPool(private val directory: File) {
 
     @Synchronized
     private fun requireActive(ticket: Ticket) {
-        check(slots.any { it.active === ticket }) { "文件交付已结束，请重新读取" }
+        check(!ticket.closing && slots.any { it.active === ticket }) { "文件交付已结束，请重新读取" }
+    }
+
+    @Synchronized
+    private fun acquireSave(ticket: Ticket): AutoCloseable {
+        requireActive(ticket)
+        check(!ticket.saving) { "文件正在保存" }
+        ticket.saving = true
+        val released = java.util.concurrent.atomic.AtomicBoolean(false)
+        return AutoCloseable {
+            if (released.compareAndSet(false, true)) finishSave(ticket)
+        }
+    }
+
+    @Synchronized
+    private fun finishSave(ticket: Ticket) {
+        ticket.saving = false
+        if (ticket.closing) free(ticket)
     }
 
     @Synchronized
     private fun release(ticket: Ticket) {
+        ticket.closing = true
+        if (!ticket.saving) free(ticket)
+    }
+
+    private fun free(ticket: Ticket) {
         slots.firstOrNull { it.active === ticket }?.let {
             it.active = null
             it.touched = System.currentTimeMillis()
@@ -47,7 +72,13 @@ internal class RemoteTransferPool(private val directory: File) {
     fun begin(source: RemoteTransferCheckpoint.Source): Ticket {
         check(!Files.exists(directory.toPath(), NOFOLLOW_LINKS) ||
             Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS)) { "远端暂存目录不安全" }
-        val reservations = slots.associateWith { it.store.reservation() }.toMutableMap()
+        // Active stores may be appending or verifying on another dispatcher.
+        val reservations = slots.associateWith { slot ->
+            val active = slot.active
+            if (active != null) active.entry.source.let {
+                RemoteTransferCheckpoint.Reservation(it.owner, it.resumeKey, it.size, slot.touched)
+            } else slot.store.reservation()
+        }.toMutableMap()
         fun touched(slot: Slot) = maxOf(slot.touched, reservations[slot]?.touched ?: 0L)
         check(slots.none { it.active != null && reservations[it]?.sameFile(source) == true }) {
             "同一文件正在交付，请先完成或关闭原交付"

@@ -118,6 +118,26 @@ class RemoteTransferPoolTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun closedTicketRetainsCapacityUntilSavingActuallyFinishes() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val pool = RemoteTransferPool(dir)
+            val ticket = pool.begin(source(1, byteArrayOf(1)).copy(size = RemoteTransferPool.MAX_RESERVED_BYTES))
+            val save = ticket.acquireSave()
+            assertTrue(runCatching { ticket.acquireSave() }.isFailure)
+            ticket.close()
+            assertTrue(runCatching { ticket.requireActive() }.isFailure)
+            assertTrue(runCatching { pool.begin(source(2, byteArrayOf(2))) }.isFailure)
+            assertTrue(ticket.entry.file.exists())
+            save.close()
+            val next = pool.begin(source(2, byteArrayOf(2)))
+            save.close()
+            ticket.close()
+            next.requireActive()
+            next.close()
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun allActiveSlotsAreProtectedUntilExplicitRelease() {
         val dir = kotlin.io.path.createTempDirectory().toFile()
         try {
