@@ -107,9 +107,10 @@ internal object RemoteFileDelivery {
     private var checkpoints: RemoteTransferPool? = null
     data class Selection(val relative: String, val filename: String)
     data class Payload(val name: String, val size: Long, val sha256: String,
-        internal val ticket: RemoteTransferPool.Ticket, internal val request: RemoteDeliveryRequest) {
+        internal val ticket: RemoteTransferPool.Ticket, internal val request: RemoteDeliveryRequest) : AutoCloseable {
         internal val entry get() = ticket.entry
         val durableResume: Boolean get() = entry.source.resumeKey != null
+        override fun close() = ticket.close()
     }
     fun selection(binding: RemoteExecutionBinding, target: String): Selection {
         require(target.length in 1..4096 && target.none(Char::isISOControl)) { "无效远端文件路径" }
@@ -168,40 +169,49 @@ internal object RemoteFileDelivery {
             .put(binding.cwd).put(selected.relative).toString()
         check(owns()) { "远端会话或账号已变化" }
         val pool = checkpoints ?: RemoteTransferPool(File(cacheDir, "remote-delivery")).also { checkpoints = it }
-        val ticket = withContext(Dispatchers.IO) {
-            check(owns()) { "远端会话或账号已变化" }
-            pool.begin(RemoteTransferCheckpoint.Source(owner, size, sha, durableKey))
-        }
-        val store = ticket.store
-        val entry = ticket.entry
-        val firstBytes = withContext(Dispatchers.Default) {
-            decode(first, minOf(size, RemoteTransferCheckpoint.CHUNK_BYTES.toLong()))
-        }
-        onProgress(entry.offset, size)
-        while (entry.offset < size) {
-            coroutineContext.ensureActive()
-            check(owns()) { "远端会话已变化" }
-            val offset = entry.offset
-            val bytes = if (offset == 0L) firstBytes else {
-                val result = chunk(offset, version)
-                check(result.getLong("size") == size && result.getString("version") == version &&
-                    result.isNull("sha256")) { "远端源文件已变化" }
-                withContext(Dispatchers.Default) {
-                    decode(result, minOf(size - offset, RemoteTransferCheckpoint.CHUNK_BYTES.toLong()))
-                }
-            }
-            withContext(Dispatchers.IO) {
+        // Publish the lease inside the IO block, so prompt cancellation on
+        // return from withContext cannot lose the only reference to a live slot.
+        var retained: RemoteTransferPool.Ticket? = null
+        var handedOff = false
+        try {
+            val ticket = withContext(Dispatchers.IO) {
                 check(owns()) { "远端会话或账号已变化" }
-                store.append(entry, offset, bytes)
+                pool.begin(RemoteTransferCheckpoint.Source(owner, size, sha, durableKey)).also { retained = it }
+            }
+            val store = ticket.store
+            val entry = ticket.entry
+            val firstBytes = withContext(Dispatchers.Default) {
+                decode(first, minOf(size, RemoteTransferCheckpoint.CHUNK_BYTES.toLong()))
             }
             onProgress(entry.offset, size)
+            while (entry.offset < size) {
+                coroutineContext.ensureActive()
+                check(owns()) { "远端会话已变化" }
+                val offset = entry.offset
+                val bytes = if (offset == 0L) firstBytes else {
+                    val result = chunk(offset, version)
+                    check(result.getLong("size") == size && result.getString("version") == version &&
+                        result.isNull("sha256")) { "远端源文件已变化" }
+                    withContext(Dispatchers.Default) {
+                        decode(result, minOf(size - offset, RemoteTransferCheckpoint.CHUNK_BYTES.toLong()))
+                    }
+                }
+                withContext(Dispatchers.IO) {
+                    check(owns()) { "远端会话或账号已变化" }
+                    store.append(entry, offset, bytes)
+                }
+                onProgress(entry.offset, size)
+            }
+            withContext(Dispatchers.IO) {
+                val ctx = coroutineContext
+                store.verify(entry) { ctx.ensureActive(); check(owns()) { "远端会话或账号已变化" } }
+            }
+            check(owns()) { "远端会话已变化" }
+            coroutineContext.ensureActive()
+            Payload(selected.filename, size, sha, ticket, ownerRequest).also { handedOff = true }
+        } finally {
+            if (!handedOff) retained?.close()
         }
-        withContext(Dispatchers.IO) {
-            val ctx = coroutineContext
-            store.verify(entry) { ctx.ensureActive(); check(owns()) { "远端会话或账号已变化" } }
-        }
-        check(owns()) { "远端会话已变化" }
-        Payload(selected.filename, size, sha, ticket, ownerRequest)
     }
 
     suspend fun save(vm: CodexViewModel, resolver: ContentResolver, destination: Uri, payload: Payload,
@@ -210,6 +220,7 @@ internal object RemoteFileDelivery {
         val ctx = coroutineContext
         fun permit() {
             ctx.ensureActive()
+            payload.ticket.requireActive()
             check(payload.request.owns(vm)) { "文件交付授权已变化，须重新读取" }
         }
         VerifiedDocumentDelivery.saveNewDocument(resolver, destination, payload.entry.file, payload.size,

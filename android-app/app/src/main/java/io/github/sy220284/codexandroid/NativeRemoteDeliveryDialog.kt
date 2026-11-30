@@ -33,6 +33,12 @@ internal fun NativeRemoteDeliveryDialog(vm: CodexViewModel, request: RemoteDeliv
     fun owns() = request.owns(vm)
     val activeThread by vm.activeThread.collectAsStateWithLifecycle()
     val switching by vm.threadSwitching.collectAsStateWithLifecycle()
+    DisposableEffect(request) {
+        onDispose {
+            operation?.cancel()
+            data?.close()
+        }
+    }
     LaunchedEffect(session, revision, activeThread, switching) {
         if (!owns()) { operation?.cancel(); onDismiss() }
     }
@@ -58,7 +64,7 @@ internal fun NativeRemoteDeliveryDialog(vm: CodexViewModel, request: RemoteDeliv
             Column(Modifier.fillMaxWidth().testTag("remote-file-delivery"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("设备：" + request.binding.id)
                 Text("文件：" + request.target)
-                Text("只读取当前绑定的远端工作区文件，单文件上限 512 MiB，最多保留 4 个文件的独立断点，共享 512 MiB 暂存预算；空间不足时回收较早断点。重试时重新验证账号、工作区及源文件；具备可信账号身份时支持重启后续传，否则只在当前连接内续传。")
+                Text("只读取当前绑定的远端工作区文件，单文件上限 512 MiB，最多保留 4 个文件的独立断点，共享 512 MiB 暂存预算；正在读取或等待保存的文件受保护；空间不足时仅回收未被使用的较早断点。重试时重新验证账号、工作区及源文件；具备可信账号身份时支持重启后续传，否则只在当前连接内续传。")
                 if (loading) {
                     if (verifying && totalBytes > 0L) {
                         AtlasOperationProgress(label = "正在回读校验 · $verifiedBytes / $totalBytes 字节",
