@@ -1,10 +1,16 @@
 package io.github.sy220284.codexandroid
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -20,6 +26,27 @@ class AndroidDynamicToolExecutorTest {
 
     private fun body(response: JSONObject): JSONObject =
         JSONObject(response.getJSONArray("contentItems").getJSONObject(0).getString("text"))
+
+    @Test fun resolvedHostRequestCancelsInFlightDynamicToolWork() = runBlocking {
+        val request = prompt("list_threads", JSONObject())
+        val prompts = MutableStateFlow(listOf(request))
+        val entered = CompletableDeferred<Unit>()
+        var cancelled = false
+        val result = async(start = CoroutineStart.UNDISPATCHED) {
+            runWhileDynamicToolPromptActive<Unit>(request, prompts) {
+                entered.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled = true
+                }
+            }
+        }
+        entered.await()
+        prompts.value = emptyList()
+        assertNull(result.await())
+        assertTrue(cancelled)
+    }
 
     @Test fun listsActiveThreadsThroughOfficialAppServer() = runBlocking {
         val calls = mutableListOf<Pair<String, JSONObject>>()
