@@ -168,7 +168,10 @@ class CoreStartupInstrumentedTest {
                     if (!ready) {
                         val status = bridge.request("mcpServerStatus/list", statusParams)
                         ready = records(status).any { row -> row.optString("name") == ModelPreviewMcpServer.NAME &&
-                            row.optJSONObject("tools")?.has(ModelPreviewMcpServer.TOOL) == true }
+                            row.optJSONObject("tools")?.has(ModelPreviewMcpServer.TOOL) == true &&
+                            row.optJSONObject("serverCapabilities")?.has("resources") == true &&
+                            row.optJSONArray("resources")?.length() == 0 &&
+                            row.optJSONArray("resourceTemplates")?.length() == 0 }
                         if (!ready) kotlinx.coroutines.delay(500)
                     }
                 }
