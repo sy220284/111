@@ -303,7 +303,13 @@ fun CodexShell(vm: CodexViewModel) {
     val canSwipeOpenDrawer = !drawerOwnsInput && selected == NavigationPolicy.startRoute
     BackHandler(enabled = drawerOwnsInput || !pendingNavigation.empty || backHistory.size > 1) {
         // Read the live native drawer state at dispatch, not the last composed flag.
-        if (drawerHasInput() || !pendingNavigation.empty) {
+        val closeNavigation = drawerHasInput() || !pendingNavigation.empty
+        if ((app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            android.util.Log.d("CodexNavigation", "shell back route=$savedRoute history=${backHistory.size} " +
+                "drawer=${drawer.currentValue}/${drawer.targetValue} animation=${drawer.isAnimationRunning} " +
+                "pending=${!pendingNavigation.empty} closeNavigation=$closeNavigation")
+        }
+        if (closeNavigation) {
             pendingThreadAction = null
             pendingNavigation = NavigationPolicy.Pending()
             closeDrawer()
