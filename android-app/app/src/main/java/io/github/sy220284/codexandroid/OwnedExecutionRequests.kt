@@ -10,13 +10,13 @@ internal suspend fun CodexViewModel.ensureRemoteThread(
     val request: suspend (String, JSONObject) -> JSONObject = { method, params ->
         bridge.request(method, params, expectedSession = expectedSession, sendPermit = sendPermit)
     }
-    remoteBindings.ready(expectedSession, binding, request)
+    remoteBindings.targets.ready(expectedSession, binding, request)
     if (!running) {
         // Remote history may have been viewed without loading the execution thread.
         // Resume with sticky environments intact and never override cwd with a local path.
         request("thread/resume", JSONObject().put("threadId", id).put("excludeTurns", true))
     }
-    RemoteEnvironmentProtocol.confirmThread(id, binding, running, request)
+    remoteBindings.targets.confirm(id, binding, running, request)
 }
 
 internal suspend fun CodexViewModel.dispatchOwnedRequest(
@@ -31,16 +31,19 @@ internal suspend fun CodexViewModel.dispatchOwnedRequest(
     if (method != "thread/fork" || params == null)
         return bridge.request(method, params, expectedSession = epoch, sendPermit = sendPermit)
     val parent = params.getString("threadId")
-    val binding = remoteBindings.forThread(parent)
+    val request: suspend (String, JSONObject) -> JSONObject = { name, payload ->
+        bridge.request(name, payload, expectedSession = epoch, sendPermit = sendPermit)
+    }
+    val source = request("thread/read", JSONObject().put("threadId", parent)).getJSONObject("thread")
+    check(source.getString("id") == parent) { "会话编号回执不符" }
+    val binding = remoteBindings.targets.resolve(source)
         ?: return modelPreviews.request(method, params, expectedSession = epoch, sendPermit = sendPermit)
     ensureRemoteThread(parent, binding, expectedSession = epoch, sendPermit = sendPermit)
-    val reply = bridge.request(method, params, expectedSession = epoch, sendPermit = sendPermit)
-    val id = reply.getJSONObject("thread").getString("id")
-    check(bridge.connectedSession.value == epoch && sendPermit?.invoke() != false) {
-        "会话分叉所属账号或核心已变化，请核对会话目录"
+    val reply = request(method, params)
+    val confirmed = remoteBindings.targets.created(reply.getJSONObject("thread"), binding, request) {
+        check(bridge.connectedSession.value == epoch && sendPermit?.invoke() != false) {
+            "会话分叉所属账号或核心已变化，请核对会话目录"
+        }
     }
-    remoteBindings.bind(id, binding)
-    ensureRemoteThread(id, binding, expectedSession = epoch, sendPermit = sendPermit)
-    val confirmed = bridge.request("thread/read", JSONObject().put("threadId", id), expectedSession = epoch, sendPermit = sendPermit)
-    return reply.put("thread", confirmed.getJSONObject("thread"))
+    return reply.put("thread", confirmed)
 }

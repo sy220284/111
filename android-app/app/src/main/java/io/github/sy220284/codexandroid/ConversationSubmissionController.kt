@@ -135,10 +135,9 @@ internal class ConversationSubmissionController(
                             val response = owner.guarded(permit) {
                                 bridge.request(method, chosenRemote.apply(params), sendPermit = permit, expectedSession = epoch)
                             }
-                            val created = response.getJSONObject("thread")
-                            remoteBindings.bind(created.getString("id"), chosenRemote)
-                            check(chosenRemote.matches(created)) { "内核没有确认远端会话，未发送任务" }
-                            response
+                            val created = remoteBindings.targets.created(response.getJSONObject("thread"), chosenRemote,
+                                { name, payload -> owner.request(vm, name, payload) }) { owner.requireCurrent(vm) }
+                            response.put("thread", created)
                         } else if (method == "thread/start") modelPreviews.request(method, params, permissionConfig, expectedSession = epoch, sendPermit = permit)
                         else owner.guarded(permit) {
                             bridge.request(method, if (chosenRemote != null && method == "turn/start") chosenRemote.apply(params) else params, sendPermit = permit, expectedSession = epoch)

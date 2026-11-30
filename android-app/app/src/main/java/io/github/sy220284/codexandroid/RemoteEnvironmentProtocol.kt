@@ -41,14 +41,19 @@ internal class RemoteEnvironmentProtocol {
         }
 
         suspend fun confirmThread(id: String, binding: RemoteExecutionBinding, running: Boolean,
-                                  request: suspend (String, JSONObject) -> JSONObject) {
+                                  request: suspend (String, JSONObject) -> JSONObject): JSONObject {
             val params = JSONObject().put("threadId", id)
-            if (binding.matches(request("thread/read", params).getJSONObject("thread"))) return
+            val existing = request("thread/read", params).getJSONObject("thread")
+            check(existing.getString("id") == id) { "远端会话回执编号不符" }
+            if (binding.matches(existing)) return existing
+            check(!RemoteExecutionBinding.hasRemote(existing)) { "远端会话已绑定其他执行环境，拒绝覆盖" }
             check(!running) { "正在执行的远端回合归属无法确认，请先停止任务" }
             request("thread/settings/update", binding.apply(JSONObject().put("threadId", id)))
-            check(binding.matches(request("thread/read", params).getJSONObject("thread"))) {
+            val confirmed = request("thread/read", params).getJSONObject("thread")
+            check(confirmed.getString("id") == id && binding.matches(confirmed)) {
                 "运行核心未确认远端环境归属，任务未发送"
             }
+            return confirmed
         }
     }
 }

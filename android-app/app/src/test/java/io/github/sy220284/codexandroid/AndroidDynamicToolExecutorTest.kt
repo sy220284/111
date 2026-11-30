@@ -123,22 +123,27 @@ class AndroidDynamicToolExecutorTest {
             .put("writableRoots", JSONArray().put("/work"))
             .put("networkAccess", false).put("excludeTmpdirEnvVar", false)
             .put("excludeSlashTmp", false)
-        val environments = JSONArray().put(JSONObject().put("environmentId", "remote-a")
-            .put("cwd", "/work").put("runtimeWorkspaceRoots", JSONArray().put("/work")))
-        val executor = AndroidDynamicToolExecutor { method, params, _, _ ->
+        val binding = RemoteExecutionBinding("remote-a", "wss://remote.example/exec", "/work")
+        val environments = binding.environments()
+        val saved = mutableMapOf("parent" to binding)
+        val targets = ThreadExecutionTargets(saved::get, { id, value -> saved[id] = value },
+            { _, value, _ -> assertEquals(binding, value) })
+        val executor = AndroidDynamicToolExecutor(targets = targets) { method, params, _, _ ->
             calls += method to JSONObject(params.toString())
             when (method) {
                 "thread/read" -> JSONObject().put("thread", JSONObject()
-                    .put("id", "parent").put("ephemeral", false)
-                    .put("historyMode", "paginated").put("projectId", "project-1"))
-                "thread/resume" -> JSONObject().put("thread", JSONObject().put("id", "parent"))
+                    .put("id", params.getString("threadId")).put("ephemeral", false)
+                    .put("historyMode", "paginated").put("projectId", "project-1")
+                    .put("environments", environments))
+                "thread/resume" -> JSONObject().put("thread", JSONObject().put("id", "parent")
+                    .put("environments", environments))
                     .put("model", "gpt-6").put("modelProvider", "openai")
                     .put("serviceTier", JSONObject.NULL).put("cwd", "/work")
                     .put("approvalPolicy", JSONObject().put("type", "on-request"))
                     .put("approvalsReviewer", JSONObject().put("type", "default"))
                     .put("sandbox", sandbox).put("runtimeWorkspaceRoots", JSONArray().put("/work"))
-                    .put("environments", environments)
-                "thread/start" -> JSONObject().put("thread", JSONObject().put("id", "child-1"))
+                "thread/start" -> JSONObject().put("thread", JSONObject().put("id", "child-1")
+                    .put("environments", environments))
                 "thread/name/set" -> JSONObject()
                 "turn/start" -> JSONObject().put("turn", JSONObject().put("id", "turn-child"))
                 else -> error("Unexpected RPC $method")
@@ -162,9 +167,27 @@ class AndroidDynamicToolExecutorTest {
         assertTrue(calls.first { it.first == "thread/resume" }.second.getBoolean("excludeTurns"))
         val turn = calls.first { it.first == "turn/start" }.second
         assertEquals("workspaceWrite", turn.getJSONObject("sandboxPolicy").getString("type"))
+        assertEquals("remote-a", turn.getJSONArray("environments").getJSONObject(0).getString("environmentId"))
+        assertEquals(binding, saved["child-1"])
+        assertTrue(calls.indexOfFirst { it.first == "thread/read" && it.second.optString("threadId") == "child-1" } <
+            calls.indexOfFirst { it.first == "turn/start" })
         val delegated = turn.getJSONObject("toolOutput").getString("output")
         assertTrue(delegated.contains("<source_thread_id>parent</source_thread_id>"))
         assertTrue(delegated.contains("<input>Review the authentication flow</input>"))
+    }
+
+    @Test fun unknownRemoteBindingCannotFallBackToPhone() = runBlocking {
+        val binding = RemoteExecutionBinding("remote-a", "wss://remote.example/exec", "/work")
+        val calls = mutableListOf<String>()
+        val executor = AndroidDynamicToolExecutor { method, _, _, _ ->
+            calls += method
+            check(method == "thread/read")
+            JSONObject().put("thread", JSONObject().put("id", "target").put("environments", binding.environments()))
+        }
+        val failure = runCatching { executor.execute(prompt("send_message_to_thread",
+            JSONObject().put("threadId", "target").put("prompt", "Continue"))) }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertEquals(listOf("thread/read"), calls)
     }
 
     @Test fun sendsTaskToAnotherThreadAndPreservesItsExecutionContext() = runBlocking {

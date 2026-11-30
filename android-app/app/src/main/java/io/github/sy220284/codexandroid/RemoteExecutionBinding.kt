@@ -69,6 +69,11 @@ data class RemoteExecutionBinding(val id: String, val endpoint: String, val cwd:
 /** Per-thread durable binding survives native-process restart; no implicit local fallback. */
 internal class RemoteExecutionBindings(private val preferences: SharedPreferences) {
     private val protocol = RemoteEnvironmentProtocol()
+    val targets = ThreadExecutionTargets(
+        lookup = ::forThread,
+        remember = ::bind,
+        prepare = { epoch, binding, request -> ready(epoch, binding, request) }
+    )
     private data class Decoded(val source: String, val binding: RemoteExecutionBinding)
     private val decoded = object : LinkedHashMap<String, Decoded>(64, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Decoded>?) = size > 512
