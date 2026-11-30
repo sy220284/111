@@ -196,10 +196,13 @@ object WorkspaceFileActions {
         require(draft.toByteArray(Charsets.UTF_8).size <= EDITABLE_BYTES) { "编辑内容超过 1 MB" }
         require(!draft.contains('\u0000')) { "编辑内容包含无效字符" }
         withEditLock(file) {
-            require(readEditableText(root, file) == expected) {
-                "文件已被其他操作修改，草稿仍保留。请复制草稿并重新打开文件后合并修改"
+            saveTextAtomically(root, file, draft) {
+                // Stage the complete replacement first, then compare at the commit boundary.
+                // This removes the former write-preparation window between validation and rename.
+                require(readEditableText(root, file) == expected) {
+                    "文件已被其他操作修改，草稿仍保留。请复制草稿并重新打开文件后合并修改"
+                }
             }
-            saveTextAtomically(root, file, draft)
         }
     }
 
@@ -208,12 +211,18 @@ object WorkspaceFileActions {
         withEditLock(file) { saveTextAtomically(root, file, text) }
     }
 
-    private fun saveTextAtomically(root: File, file: File, text: String) {
+    private fun saveTextAtomically(
+        root: File,
+        file: File,
+        text: String,
+        beforeCommit: (() -> Unit)? = null,
+    ) {
         val validated = source(root, file)
         require(validated.isFile) { "目标不是可编辑文件" }
         val temporary = Files.createTempFile(validated.parentFile.toPath(), ".codex-edit-", ".part")
         try {
             Files.write(temporary, text.toByteArray(Charsets.UTF_8))
+            beforeCommit?.invoke()
             Files.move(temporary, validated.toPath(), StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING)
         } finally {
