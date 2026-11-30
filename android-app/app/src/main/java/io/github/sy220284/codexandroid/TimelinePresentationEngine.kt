@@ -144,7 +144,7 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
             val frame = vm.conversationState.value
             if (frame.threadId == thread && vm.bridge.connectedSession.value == session &&
                 vm.catalogWarmup.accountRevision.value == account &&
-                frame.source?.matches(session, account) == true) {
+                frame.displayOwnedBy(session, account)) {
                 vm.timelinePresentation.prepared(
                     TimelinePresentationIdentity(account, session, thread, vm.timelineEpoch), frame, hasEarlier)
             } else null
@@ -157,7 +157,7 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
                         if (snapshot.threadId != thread ||
                             vm.bridge.connectedSession.value != session ||
                             vm.catalogWarmup.accountRevision.value != account ||
-                            snapshot.source?.matches(session, account) != true) value = null
+                            !snapshot.displayOwnedBy(session, account)) value = null
                         else {
                             val epoch = vm.timelineEpoch
                             val identity = TimelinePresentationIdentity(account, session, thread, epoch)
@@ -165,7 +165,7 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
                             fun owns() = vm.conversationState.value.threadId == thread &&
                                 vm.timelineEpoch == epoch && vm.bridge.connectedSession.value == session &&
                                 vm.catalogWarmup.accountRevision.value == account &&
-                                vm.conversationState.value.source?.matches(session, account) == true
+                                vm.conversationState.value.displayOwnedBy(session, account)
                             if (owns()) {
                                 // A retained, already visible exact snapshot needs no new frame gate.
                                 if (value !== prepared) {
