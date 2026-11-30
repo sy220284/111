@@ -25,18 +25,18 @@ class TerminalSessionContractTest {
         assertTrue(request.getBoolean("disableTimeout"))
     }
 
-    @Test fun standaloneNetworkAccessRequiresExplicitChoice() {
-        assertEquals("restricted", TerminalSessionContract.execute("curl", "/sandbox", "a")
-            .getJSONObject("sandboxPolicy").getString("networkAccess"))
-        assertEquals("enabled", TerminalSessionContract.execute("curl", "/sandbox", "b", networkEnabled = true)
-            .getJSONObject("sandboxPolicy").getString("networkAccess"))
+    @Test fun localExecutionDeclaresTheOnlyRealPermissionBoundary() {
+        val policy = TerminalSessionContract.execute("curl", "/sandbox", "a")
+            .getJSONObject("sandboxPolicy")
+        assertEquals("dangerFullAccess", policy.getString("type"))
+        assertFalse(policy.has("networkAccess"))
     }
 
     @Test fun developerProbeHasFixedCommandAndBoundedNonInteractiveExecution() {
         val request = TerminalSessionContract.developerProbe("/workspace")
         assertEquals("/workspace", request.getString("cwd"))
         assertEquals(30000, request.getInt("timeoutMs"))
-        assertEquals("restricted", request.getJSONObject("sandboxPolicy").getString("networkAccess"))
+        assertEquals("dangerFullAccess", request.getJSONObject("sandboxPolicy").getString("type"))
         assertFalse(request.has("streamStdin"))
         assertFalse(request.has("tty"))
         assertTrue(request.getJSONArray("command").getString(2).contains("python3 -m pip --version"))
