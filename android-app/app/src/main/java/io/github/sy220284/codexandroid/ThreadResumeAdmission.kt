@@ -8,16 +8,18 @@ internal object ThreadResumeAdmission {
     suspend fun isLoaded(id: String, page: suspend (String?) -> JSONObject): Boolean {
         require(id.isNotBlank())
         var cursor: String? = null
-        val visited = hashSetOf<String>()
+        val budget = CatalogPageBudget()
         do {
+            budget.beforeRequest()
             val response = page(cursor)
             val ids = response.getJSONArray("data")
-            for (index in 0 until ids.length()) if (ids.getString(index) == id) return true
             cursor = response.opt("nextCursor").let { value ->
                 if (value == null || value == JSONObject.NULL) null else (value as String).also {
-                    check(it.isNotBlank() && visited.add(it)) { "内核返回重复会话目录游标" }
+                    check(it.isNotBlank()) { "内核返回空会话目录游标" }
                 }
             }
+            budget.accept(ids.length(), cursor)
+            for (index in 0 until ids.length()) if (ids.getString(index) == id) return true
         } while (cursor != null)
         return false
     }

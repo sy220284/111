@@ -37,6 +37,8 @@ internal class ConversationLiveTimeline {
 
     fun remove(threadId: String) { sessions.remove(threadId) }
 
+    fun clear() { sessions.clear() }
+
     companion object {
         private val terminal = setOf("completed", "failed", "blocked", "stopped", "declined", "interrupted", "cancelled", "incomplete")
         fun merge(saved: List<TimelineItem>, live: List<TimelineItem>): List<TimelineItem> {

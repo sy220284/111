@@ -18,6 +18,19 @@ class TimelinePresentationEngineTest {
         assertTrue(runCatching { owner.prepare(identity, anonymousContent, false) }.isFailure)
     }
 
+    @Test fun ownedContentRemainsReadableOfflineButCannotCrossAccountOrNewCore() {
+        val frame = ActiveConversationContext("/work", threadId = "t",
+            timeline = listOf(TimelineItem("reply", "agentMessage", "已收到")),
+            source = ConversationSourceIdentity(7, 4))
+        assertTrue(frame.displayOwnedBy(7, 4))
+        assertTrue(frame.displayOwnedBy(null, 4))
+        assertFalse(frame.displayOwnedBy(8, 4))
+        assertFalse(frame.displayOwnedBy(null, 5))
+        assertFalse(frame.copy(source = null).displayOwnedBy(null, 4))
+        assertTrue(ActiveConversationContext("/work", source = ConversationSourceIdentity(7, 4))
+            .displayOwnedBy(8, 5))
+    }
+
     @Test fun pageReentryReusesCompletedProjectionAndIdentityChangeInvalidates() = kotlinx.coroutines.runBlocking {
         val owner = TimelinePresentationOwner()
         val frame = ActiveConversationContext("/workspace", threadId = "thread",

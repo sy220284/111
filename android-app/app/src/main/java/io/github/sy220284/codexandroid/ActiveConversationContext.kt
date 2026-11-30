@@ -22,11 +22,14 @@ data class ActiveConversationContext(
 ) {
     val header get() = ConversationHeader(workspace, threadId, turnId, running, diff, remote)
 
-    /** A blank local draft has no server owner yet and is safe to render. Any
-     * conversation content requires the authenticated account/session stamp. */
+    /** A pristine draft has no server-owned content. An authenticated
+     * snapshot can stay visible offline to its original account, but a new
+     * connected core must hydrate its own authoritative snapshot first. */
+    fun pristine(): Boolean = threadId == null && turnId == null && !running &&
+        timeline.isEmpty() && diff.isEmpty()
+
     fun displayOwnedBy(session: Long?, account: Long): Boolean =
-        source?.matches(session, account) == true ||
-            (source == null && threadId == null && turnId == null && !running && timeline.isEmpty())
+        pristine() || source?.let { it.account == account && (session == null || it.session == session) } == true
 }
 data class ConversationSourceIdentity(val session: Long, val account: Long) {
     fun matches(session: Long?, account: Long): Boolean = this.session == session && this.account == account

@@ -238,6 +238,8 @@ class UiMotionPerformanceInstrumentedTest {
                 val vm = (activity.application as CodexApplication).session
                 val state = vm.conversationState.value
                 vm.conversationState.value = state.copy(turnId = "motion-live", running = true,
+                    source = ConversationSourceIdentity(vm.bridge.connectedSession.value ?: Long.MIN_VALUE,
+                        vm.catalogWarmup.accountRevision.value),
                     timeline = IndexedTimeline.from(history + tail))
             }
             val tailRect = waitForLabel("流式阶段末尾", textOnly = true)

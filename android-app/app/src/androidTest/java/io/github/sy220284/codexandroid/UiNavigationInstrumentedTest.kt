@@ -61,6 +61,11 @@ class UiNavigationInstrumentedTest {
             vm.running.value = false
             vm.threadSwitching.value = false
             vm.timeline.value = emptyList()
+            // Synthetic UI fixture has an explicit source even when the emulator
+            // core is offline. Production stamps only from admitted requests.
+            vm.conversationState.value = vm.conversationState.value.copy(
+                source = ConversationSourceIdentity(vm.bridge.connectedSession.value ?: Long.MIN_VALUE,
+                    vm.catalogWarmup.accountRevision.value))
             vm.bridge.prompts.value = emptyList()
             vm.composerDrafts.value = emptyMap()
             vm.errors.value = emptyMap()

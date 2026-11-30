@@ -93,6 +93,7 @@ internal class CatalogWarmupController(
     fun accountChanged() {
         warmup?.cancel()
         accountRevisionState.value += 1
+        vm.retireAccountConversation()
         vm.timelinePresentation.invalidate()
         vm.threadOrganization.invalidate()
         vm.invalidateAccountReceipts()

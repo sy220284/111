@@ -18,7 +18,8 @@ internal fun CodexViewModel.selectConversation(id: String, forceReload: Boolean,
         errors.value = errors.value + ("conversation" to "正在建立新会话，请在会话创建后切换")
         return
     }
-    if (!forceReload && id.isNotBlank() && id == activeThread.value) {
+    if (!forceReload && id.isNotBlank() && id == activeThread.value &&
+        conversationState.value.displayOwnedBy(bridge.connectedSession.value, catalogWarmup.accountRevision.value)) {
         sessions.markRead(id, false)
         onOpened?.invoke()
         return

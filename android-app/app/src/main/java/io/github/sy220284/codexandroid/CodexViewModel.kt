@@ -32,7 +32,7 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
     val projectCatalogRevision = MutableStateFlow(0)
     val planApprovalBusy = MutableStateFlow(false)
     val activeThread = ConversationField(conversationState, { it.threadId }) { s, v ->
-        s.copy(threadId = v, source = if (v == null) null else s.source)
+        s.copy(threadId = v)
     }
     internal val activeModelProvider = ConversationField(conversationState, { it.modelProvider }) { s, v -> s.copy(modelProvider = v) }
     internal val threadActivities = MutableStateFlow<Map<String, ThreadActivity>>(emptyMap())
@@ -278,6 +278,20 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
         restoreComposerOptions(null)
         viewModelScope.launch { timelineWindow.clear(epoch) }
         return true
+    }
+
+    /** Account transitions retire the selected and offscreen content together.
+     * Keep persisted drafts/history intact; do not stamp old data with a new identity. */
+    internal fun retireAccountConversation() {
+        liveTimelines.clear()
+        val old = conversationState.value
+        if (old.pristine()) return
+        val epoch = ++timelineEpoch
+        olderServerCursor.value = null
+        historyTurnOutcomes = null
+        conversationState.value = ActiveConversationContext(old.workspace, old.projectId)
+        restoreComposerOptions(null)
+        viewModelScope.launch { timelineWindow.clear(epoch) }
     }
 
     internal val agentActionNavigation = MutableStateFlow(0L)

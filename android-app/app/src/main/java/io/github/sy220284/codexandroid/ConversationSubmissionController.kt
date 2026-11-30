@@ -55,6 +55,11 @@ internal class ConversationSubmissionController(
             val epoch = owner.epoch
             val permit = { owner.current(this) }
             val submittedThread = activeThread.value
+            val frame = conversationState.value
+            if (!frame.displayOwnedBy(epoch, owner.account)) {
+                errors.value = errors.value + ("conversation" to "请先重新打开会话，确认当前账号与连接后再发送")
+                return
+            }
             if ((prompt.isEmpty() && localImages.isEmpty() && references.isEmpty()) || running.value ||
                 (submittedThread == null && firstThreadStarting.value) ||
                 (submittedThread != null && submittedThread in threadExecutions.value)) return
@@ -73,7 +78,10 @@ internal class ConversationSubmissionController(
                 threadActivities.value = ThreadActivityPolicy.updated(
                     threadActivities.value, submittedThread, ThreadActivity.Running)
             }
-            running.value = true
+            // Establish identity before publishing running or pending text,
+            // including the first turn of a previously pristine cold-start draft.
+            conversationState.update { it.copy(running = true,
+                source = ConversationSourceIdentity(owner.epoch, owner.account)) }
             val chosenModel = modelId.value
             val chosenMode = selectedMode.value
             val chosenWorkspace = activeWorkspace.value
@@ -88,7 +96,9 @@ internal class ConversationSubmissionController(
                 var submittedProvider: String? = null
                 var turnRequestDispatched = false
                 val pendingId = "pending-" + UUID.randomUUID()
-                if (activeThread.value == submittedThread) timeline.value = timeline.value + TimelineItem(
+                if (owner.current(vm) && activeThread.value == submittedThread &&
+                    conversationState.value.source?.matches(epoch, owner.account) == true)
+                    timeline.value = timeline.value + TimelineItem(
                     pendingId, "user",
                     if (images.isEmpty()) prompt else
                         listOf(prompt, LocalMediaAttachmentPolicy.summary(images)).filter { it.isNotBlank() }.joinToString("\n"),
