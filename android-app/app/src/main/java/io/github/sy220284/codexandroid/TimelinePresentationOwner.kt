@@ -30,14 +30,14 @@ internal class TimelinePresentationOwner {
      * Never display a stale result while an offscreen revision is pending. */
     fun prepared(identity: TimelinePresentationIdentity, frame: ActiveConversationContext,
         earlier: Boolean): TimelinePresentation? = synchronized(monitor) {
-        if (frame.source?.matches(identity.session, identity.account) != true) return@synchronized null
+        if (!frame.displayOwnedBy(identity.session, identity.account)) return@synchronized null
         retained?.takeIf { it.identity == identity && it.earlier == earlier &&
             it.presentation.frame === frame }?.presentation
     }
 
     suspend fun prepare(identity: TimelinePresentationIdentity, frame: ActiveConversationContext,
         earlier: Boolean): TimelinePresentation = writer.withLock {
-        check(frame.source?.matches(identity.session, identity.account) == true) {
+        check(frame.displayOwnedBy(identity.session, identity.account)) {
             "会话快照不属于当前账号或连接"
         }
         prepared(identity, frame, earlier)?.let { return@withLock it }
