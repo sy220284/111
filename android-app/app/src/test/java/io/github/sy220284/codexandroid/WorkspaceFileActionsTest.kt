@@ -6,6 +6,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class WorkspaceFileActionsTest {
     @get:Rule val files = TemporaryFolder()
@@ -137,12 +140,40 @@ class WorkspaceFileActionsTest {
         try {
             WorkspaceFileActions.saveEditableText(root, text, "修改", "草稿")
             fail("外部修改必须保留")
-        } catch (_: IllegalArgumentException) {}
+        } catch (conflict: WorkspaceEditConflict) {
+            assertEquals("外部写入", conflict.diskText)
+        }
         assertEquals("外部写入", text.readText())
         val binary = File(root, "binary.dat").apply { writeBytes(byteArrayOf(0, 1, 2)) }
         try {
             WorkspaceFileActions.readEditableText(root, binary)
             fail("二进制文件不可进入文本编辑器")
         } catch (_: IllegalArgumentException) {}
+    }
+
+    @Test fun concurrentEditorSavesCannotOverwriteEachOther() {
+        val root = files.newFolder("concurrent-edit-projects")
+        val text = File(root, "notes.txt").apply { writeText("原始") }
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val results = listOf("编辑甲", "编辑乙").map { draft ->
+                pool.submit<Result<Unit>> {
+                    start.await()
+                    runCatching {
+                        WorkspaceFileActions.saveEditableText(root, text, "原始", draft)
+                    }
+                }
+            }
+            start.countDown()
+            val completed = results.map { it.get(5, TimeUnit.SECONDS) }
+            assertEquals(1, completed.count { it.isSuccess })
+            assertEquals(1, completed.count { it.isFailure })
+            assertTrue(text.readText() in setOf("编辑甲", "编辑乙"))
+            assertTrue(completed.single { it.isFailure }.exceptionOrNull()?.message
+                ?.contains("文件已被其他操作修改") == true)
+        } finally {
+            pool.shutdownNow()
+        }
     }
 }

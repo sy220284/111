@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 internal object DataTransferMutationGate {
     fun refuse(vm: CodexViewModel, key: String, method: String): Boolean {
         if (vm.globalWorkSnapshot().canStartNewTask) return false
-        val reason = "本机备份或恢复正在进行，完成后再操作"
+        val reason = vm.globalWorkSnapshot().blockReason.ifBlank { "本机数据操作正在进行，完成后再操作" }
         vm.errors.value = vm.errors.value + (key to reason)
         vm.viewModelScope.launch {
             vm.actionFeedback.emit(ActionFeedbackCopy.failure(method, reason))

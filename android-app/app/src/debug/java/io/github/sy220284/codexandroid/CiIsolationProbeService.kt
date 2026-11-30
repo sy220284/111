@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -38,6 +39,32 @@ class CiIsolationProbeService : Service() {
             result.putString(key + "Reason", failure.message)
         }
     }
+
+    /** Fixed APK executable, no caller-supplied command or inherited credentials.
+     * Help is deliberately side-effect free; this probes loader/SELinux execution,
+     * not whether an isolated executor can yet run a workspace task. */
+    private fun packagedExec(name: String): String = runCatching {
+        val nativeDir = File(applicationInfo.nativeLibraryDir)
+        val binary = File(nativeDir, name)
+        val child = ProcessBuilder(binary.absolutePath, "--help")
+            .directory(File("/"))
+            .redirectErrorStream(true)
+            .apply {
+                environment().clear()
+                environment()["PATH"] = "/system/bin"
+                environment()["LD_LIBRARY_PATH"] = nativeDir.absolutePath
+            }.start()
+        try {
+            if (!child.waitFor(3, TimeUnit.SECONDS)) return@runCatching "timeout"
+            // Record only a bounded status, never arbitrary child output.
+            "exit=" + child.exitValue()
+        } finally {
+            child.destroyForcibly()
+            child.inputStream.close()
+            child.outputStream.close()
+            child.errorStream.close()
+        }
+    }.getOrElse { "unavailable:" + it.javaClass.simpleName }
 
     @Suppress("DEPRECATION")
     private val receiver = Messenger(Handler(worker.looper) { request ->
@@ -94,6 +121,12 @@ class CiIsolationProbeService : Service() {
                 child.inputStream.bufferedReader().use { it.readText() }
             } finally { child.destroyForcibly() }
         }.getOrElse { "unavailable:" + it.javaClass.simpleName })
+        result.putString("coreExec", packagedExec("libcodex_server.so"))
+        result.putString("executorExec", packagedExec("libcodex_test_executor.so"))
+        attempt(result, "ptyOpen") {
+            val descriptor = Os.open("/dev/ptmx", OsConstants.O_RDWR or OsConstants.O_NOCTTY or OsConstants.O_CLOEXEC, 0)
+            Os.close(descriptor)
+        }
         reply.data = result
         request.replyTo.send(reply)
         true

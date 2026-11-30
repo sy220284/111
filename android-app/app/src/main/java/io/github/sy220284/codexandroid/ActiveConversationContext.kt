@@ -17,9 +17,22 @@ data class ActiveConversationContext(
     val timeline: List<TimelineItem> = emptyList(),
     val diff: String = "",
     val modelProvider: String? = null,
-    val remote: RemoteExecutionBinding? = null
+    val remote: RemoteExecutionBinding? = null,
+    val source: ConversationSourceIdentity? = null
 ) {
     val header get() = ConversationHeader(workspace, threadId, turnId, running, diff, remote)
+
+    /** A pristine draft has no server-owned content. An authenticated
+     * snapshot can stay visible offline to its original account, but a new
+     * connected core must hydrate its own authoritative snapshot first. */
+    fun pristine(): Boolean = threadId == null && turnId == null && !running &&
+        timeline.isEmpty() && diff.isEmpty()
+
+    fun displayOwnedBy(session: Long?, account: Long): Boolean =
+        pristine() || source?.let { it.account == account && (session == null || it.session == session) } == true
+}
+data class ConversationSourceIdentity(val session: Long, val account: Long) {
+    fun matches(session: Long?, account: Long): Boolean = this.session == session && this.account == account
 }
 data class ConversationHeader(val workspace: String, val threadId: String?, val turnId: String?,
     val running: Boolean, val diff: String, val remote: RemoteExecutionBinding? = null)

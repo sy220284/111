@@ -12,7 +12,8 @@ internal data class CoreNotification(
     val wire: JSONObject,
     val method: String = wire.optString("method"),
     val params: JSONObject = wire.optJSONObject("params") ?: JSONObject(),
-    val mergedDelta: String? = null
+    val mergedDelta: String? = null,
+    val accountRevision: Long? = null
 ) {
     val delta: String get() = mergedDelta ?: params.optString("delta")
 }
@@ -66,7 +67,9 @@ internal object NotificationLane {
 /** Independent thread event lanes share bounded backpressure. Only global or
  * unclassified notifications and core-epoch transitions drain all lanes. */
 @OptIn(FlowPreview::class)
-internal suspend fun collectTimelineNotifications(events: Flow<JSONObject>, dispatch: suspend (CoreNotification) -> Unit) = coroutineScope {
+internal suspend fun collectTimelineNotifications(events: Flow<JSONObject>,
+    accountRevision: () -> Long? = { null },
+    dispatch: suspend (CoreNotification) -> Unit) = coroutineScope {
     val channel = events.produceIn(this)
     val scheduler = ThreadEventScheduler<String>(this)
     var epoch: Long? = null
@@ -89,8 +92,11 @@ internal suspend fun collectTimelineNotifications(events: Flow<JSONObject>, disp
         if (!TimelineDeltaBatch.accepts(first)) {
             val notification = CoreNotification(first)
             val thread = NotificationLane.thread(notification)
-            if (thread == null) scheduler.barrier { dispatch(notification) }
-            else scheduler.submit(thread) { dispatch(notification) }
+            if (thread == null) scheduler.barrier { dispatch(notification.copy(accountRevision = accountRevision())) }
+            else {
+                val admitted = notification.copy(accountRevision = accountRevision())
+                scheduler.submit(thread) { dispatch(admitted) }
+            }
             continue
         }
         val batch = TimelineDeltaBatch(first)
@@ -99,7 +105,7 @@ internal suspend fun collectTimelineNotifications(events: Flow<JSONObject>, disp
             val next = channel.tryReceive().getOrNull() ?: break
             if (!TimelineDeltaBatch.accepts(next) || !batch.append(next)) { pending = next; break }
         }
-        val notification = batch.notification()
+        val notification = batch.notification().copy(accountRevision = accountRevision())
         scheduler.submit(notification.params.getString("threadId")) { dispatch(notification) }
     }
 }

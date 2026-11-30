@@ -140,22 +140,40 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
     val session = vm.bridge.connectedSession.collectAsStateWithLifecycle().value
     val account = vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle().value
     return key(vm, thread, session, account) {
-        produceCodexUiState<TimelinePresentation?>(null, vm, thread, session, account, lifecycle) {
+        val initial = remember(vm, thread, session, account, lifecycle) {
+            val frame = vm.conversationState.value
+            if (frame.threadId == thread && vm.bridge.connectedSession.value == session &&
+                vm.catalogWarmup.accountRevision.value == account &&
+                frame.displayOwnedBy(session, account)) {
+                vm.timelinePresentation.prepared(
+                    TimelinePresentationIdentity(account, session, thread, vm.timelineEpoch), frame, hasEarlier)
+            } else null
+        }
+        produceCodexUiState<TimelinePresentation?>(initial, vm, thread, session, account, lifecycle) {
             // Conflate immutable inputs; one frame gate after preparation avoids double cadence.
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(vm.conversationState, snapshotFlow { earlier }) { frame, older -> frame to older }
                     .conflate().collect { (snapshot, older) ->
-                        if (snapshot.threadId != thread) value = null
+                        if (snapshot.threadId != thread ||
+                            vm.bridge.connectedSession.value != session ||
+                            vm.catalogWarmup.accountRevision.value != account ||
+                            !snapshot.displayOwnedBy(session, account)) value = null
                         else {
                             val epoch = vm.timelineEpoch
                             val identity = TimelinePresentationIdentity(account, session, thread, epoch)
                             val prepared = vm.timelinePresentation.prepare(identity, snapshot, older)
                             fun owns() = vm.conversationState.value.threadId == thread &&
                                 vm.timelineEpoch == epoch && vm.bridge.connectedSession.value == session &&
-                                vm.catalogWarmup.accountRevision.value == account
+                                vm.catalogWarmup.accountRevision.value == account &&
+                                vm.conversationState.value.displayOwnedBy(session, account)
                             if (owns()) {
-                                withFrameNanos { }
-                                value = if (owns()) prepared else null
+                                // A retained, already visible exact snapshot needs no new frame gate.
+                                if (value !== prepared) {
+                                    withFrameNanos { }
+                                    // Preserve a valid displayed frame when a later
+                                    // revision is waiting; never publish a retired owner.
+                                    if (owns()) value = prepared else value = null
+                                }
                             } else value = null
                         }
                 }

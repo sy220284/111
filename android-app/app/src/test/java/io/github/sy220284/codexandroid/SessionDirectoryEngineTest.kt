@@ -6,6 +6,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SessionDirectoryEngineTest {
+    @Test fun preparedGroupsTrackCurrentAndBackgroundOwnership() {
+        val raw = JSONObject().put("data", JSONArray().apply {
+            for (id in listOf("pin", "current", "busy", "history"))
+                put(JSONObject().put("id", id).put("name", id).put("updatedAt", 1))
+        })
+        val scope = SessionDirectoryScope(1L, 1L, null, false, false, "", false, "/p", null)
+        val input = SessionDirectoryInput(scope, raw, null, AnswerVersionState(), null,
+            setOf("pin"), "current", setOf("busy"))
+        val cache = SessionDirectoryEngine.Cache()
+        val first = cache.project(input) { null }
+        assertEquals(listOf("置顶", "当前会话", "后台运行", "历史会话"), first.groups.map { it.first })
+        assertEquals(listOf("pin", "current", "busy", "history"),
+            first.groups.flatMap { it.second }.map(SessionListPolicy::id))
+        assertTrue(first.matchesGroups("current", setOf("busy")))
+        val next = cache.project(input.copy(activeId = "busy", runningIds = setOf("current"))) { null }
+        assertFalse(first.matchesGroups("busy", setOf("current")))
+        assertEquals("busy", SessionListPolicy.id(next.groups[1].second.single()))
+        assertEquals("current", SessionListPolicy.id(next.groups[2].second.single()))
+    }
+
     @Test fun titleQueriesReuseOrderedFamiliesButRecheckRemoteOwnership() {
         val raw = JSONObject().put("data", JSONArray()
             .put(JSONObject().put("id", "root").put("name", "甲").put("cwd", "/p").put("updatedAt", 1))

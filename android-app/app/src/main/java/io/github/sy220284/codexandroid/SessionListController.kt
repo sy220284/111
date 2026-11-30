@@ -247,15 +247,19 @@ internal class SessionListController(private val vm: CodexViewModel, private val
                     suspend fun readAll(archived: Boolean, complete: Boolean): JSONObject {
                         val key = if (archived) "archivedThreads" else "sidebarThreads"
                         val rows = linkedMapOf<String, JSONObject>()
-                        val cursors = mutableSetOf<String>()
+                        val budget = CatalogPageBudget()
                         var cursor: String? = null
                         if (complete) replaced += records(vm.data.value[key]).map(SessionListPolicy::id)
                         do {
+                            budget.beforeRequest()
                             val params = SessionListPolicy.params(archived, cursor)
                             if (!complete) params.put("includedThreadIds", JSONArray(ids.toList())).put("useStateDbOnly", true)
                             val page = requestOwner.request(vm, "thread/list", params)
                             check(owner == identityEpoch) { "会话索引所属账号已变化" }
-                            for (row in records(page)) {
+                            val pageRows = records(page)
+                            val nextCursor = SessionListPolicy.cursor(page)
+                            budget.accept(pageRows.size, nextCursor)
+                            for (row in pageRows) {
                                 val id = SessionListPolicy.id(row)
                                 if (id.isNotBlank()) rows[id] = row
                             }
@@ -270,8 +274,7 @@ internal class SessionListController(private val vm: CodexViewModel, private val
                                 val changes = if (archived) mapOf(key to first) else mapOf(key to first, "threads" to first)
                                 vm.data.value = vm.data.value + changes
                             }
-                            cursor = SessionListPolicy.cursor(page)
-                            check(cursor == null || cursors.add(cursor)) { "会话列表返回重复游标" }
+                            cursor = nextCursor
                         } while (cursor != null)
                         return JSONObject().put("data", JSONArray(rows.values.toList()))
                     }
@@ -344,19 +347,22 @@ internal class SessionListController(private val vm: CodexViewModel, private val
         searchJob = scope.launch {
             try {
                 val rows = linkedMapOf<String, JSONObject>()
-                val cursors = mutableSetOf<String>()
+                val budget = CatalogPageBudget()
                 var cursor: String? = null
                 do {
+                    budget.beforeRequest()
                     val page = requestOwner.request(vm, "thread/search", SessionListPolicy.params(archived, cursor)
                         .put("searchTerm", term))
-                    for (hit in records(page)) {
+                    val hits = records(page)
+                    val nextCursor = SessionListPolicy.cursor(page)
+                    budget.accept(hits.size, nextCursor)
+                    for (hit in hits) {
                         val row = hit.getJSONObject("thread")
                         val id = SessionListPolicy.id(row)
                         if (id.isNotBlank()) rows[id] = JSONObject(row.toString())
                             .put("searchSnippet", hit.optString("snippet"))
                     }
-                    cursor = SessionListPolicy.cursor(page)
-                    check(cursor == null || cursors.add(cursor)) { "全文搜索返回重复游标" }
+                    cursor = nextCursor
                 } while (cursor != null)
                 if (requestOwner.current(vm) && version == searchVersion) searchResult.value = (archived to term) to rows.values.toList()
             } catch (timeout: TimeoutCancellationException) {

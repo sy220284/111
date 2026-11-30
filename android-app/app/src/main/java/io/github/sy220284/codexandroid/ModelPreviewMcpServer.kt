@@ -60,9 +60,17 @@ internal class ModelPreviewMcpServer(
         val result = when (request.optString("method")) {
             "initialize" -> JSONObject().put("protocolVersion",
                 params.optString("protocolVersion").takeIf { it in setOf("2025-03-26", "2025-06-18", "2025-11-25") } ?: "2025-06-18")
-                .put("capabilities", JSONObject().put("tools", JSONObject()))
+                .put("capabilities", JSONObject().put("tools", JSONObject()).put("resources", JSONObject()))
                 .put("serverInfo", JSONObject().put("name", NAME).put("version", "1.0"))
             "ping" -> JSONObject()
+            // This server exposes a preview action, not readable file resources.
+            // The actual resource catalog is empty; unknown reads remain explicit errors.
+            "resources/list" -> JSONObject().put("resources", JSONArray())
+            "resources/templates/list" -> JSONObject().put("resourceTemplates", JSONArray())
+            "resources/read" -> {
+                envelope.put("error", JSONObject().put("code", -32002).put("message", "Resource not found"))
+                return reply(Response.Status.OK, envelope.toString(), "application/json")
+            }
             "tools/list" -> JSONObject().put("tools", JSONArray().put(tool()))
             "tools/call" -> try {
                 require(params.optString("name") == TOOL) { "Unknown tool" }

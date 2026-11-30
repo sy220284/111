@@ -13,6 +13,11 @@ internal object TimelineViewportPolicy {
     fun latestIndex(size: Int, olderPageVisible: Boolean): Int =
         if (size <= 0) -1 else size - 1 + if (olderPageVisible) 1 else 0
 
+    /** First mount of a following viewport starts from the actual tail.
+     * The reading viewport always retains its saved position. */
+    fun initialTailIndex(size: Int, older: Boolean, following: Boolean): Int =
+        if (following) latestIndex(size, older) else -1
+
     /** A row leaving or entering the viewport is a scroll event, not content growth. */
     fun tailResized(previous: Int, current: Int): Boolean =
         previous > 0 && current > 0 && previous != current

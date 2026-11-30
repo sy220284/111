@@ -31,7 +31,9 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
     val activeProjectId = ConversationField(conversationState, { it.projectId }) { s, v -> s.copy(projectId = v) }
     val projectCatalogRevision = MutableStateFlow(0)
     val planApprovalBusy = MutableStateFlow(false)
-    val activeThread = ConversationField(conversationState, { it.threadId }) { s, v -> s.copy(threadId = v) }
+    val activeThread = ConversationField(conversationState, { it.threadId }) { s, v ->
+        s.copy(threadId = v)
+    }
     internal val activeModelProvider = ConversationField(conversationState, { it.modelProvider }) { s, v -> s.copy(modelProvider = v) }
     internal val threadActivities = MutableStateFlow<Map<String, ThreadActivity>>(emptyMap())
     val threadSwitching = MutableStateFlow(false)
@@ -53,7 +55,8 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
     internal var historyTurnOutcomes: HistoryTurnOutcomes? = null
     internal val loadingEarlier = MutableStateFlow(false)
     internal var hydratingThread: String? = null
-    internal var timelineEpoch = 0L
+    // Main owns increments; file/RPC send permits also read the value on IO.
+    @Volatile internal var timelineEpoch = 0L
     internal val timelineCompaction = MutableStateFlow(false)
     internal var timelineCompacting: Boolean
         get() = timelineCompaction.value
@@ -269,10 +272,27 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
         historyTurnOutcomes = null
         val epoch = ++timelineEpoch
         agentDraftWorkspace.value = if (agentDraft) workspace else null
-        conversationState.value = ActiveConversationContext(workspace, projectId)
+        val source = bridge.connectedSession.value?.let { session ->
+            ConversationSourceIdentity(session, catalogWarmup.accountRevision.value)
+        }
+        conversationState.value = ActiveConversationContext(workspace, projectId, source = source)
         restoreComposerOptions(null)
         viewModelScope.launch { timelineWindow.clear(epoch) }
         return true
+    }
+
+    /** Account transitions retire the selected and offscreen content together.
+     * Keep persisted drafts/history intact; do not stamp old data with a new identity. */
+    internal fun retireAccountConversation() {
+        liveTimelines.clear()
+        val old = conversationState.value
+        if (old.pristine()) return
+        val epoch = ++timelineEpoch
+        olderServerCursor.value = null
+        historyTurnOutcomes = null
+        conversationState.value = ActiveConversationContext(old.workspace, old.projectId)
+        restoreComposerOptions(null)
+        viewModelScope.launch { timelineWindow.clear(epoch) }
     }
 
     internal val agentActionNavigation = MutableStateFlow(0L)
@@ -374,7 +394,9 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelLogin() = accountLogin.cancel()
 
     private suspend fun receive(notification: CoreNotification) {
-        if (bridge.isCurrentEvent(notification.wire)) CodexNotificationDispatcher.dispatch(this, notification)
+        if (bridge.isCurrentEvent(notification.wire) &&
+            notification.accountRevision == catalogWarmup.accountRevision.value)
+            CodexNotificationDispatcher.dispatch(this, notification)
     }
 
     override fun onCleared() {
@@ -392,7 +414,8 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
             errors.value = errors.value + ("workspace" to warning)
         }
         viewModelScope.launch {
-            collectTimelineNotifications(bridge.events, ::receive)
+            collectTimelineNotifications(bridge.events,
+                accountRevision = { catalogWarmup.accountRevision.value }, dispatch = ::receive)
         }
         draftStorage.start { key, warning ->
             errors.value = if (warning == null) errors.value - key

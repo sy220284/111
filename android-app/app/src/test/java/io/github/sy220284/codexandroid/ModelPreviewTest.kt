@@ -84,6 +84,16 @@ class ModelPreviewTest {
             assertEquals(401, post("tools/list", JSONObject(), "Bearer wrong").first)
             val init = post("initialize", JSONObject().put("protocolVersion", "2025-06-18")).second!!.getJSONObject("result")
             assertEquals("2025-06-18", init.getString("protocolVersion"))
+            assertTrue(init.getJSONObject("capabilities").has("resources"))
+            assertEquals(401, post("resources/list", JSONObject(), "Bearer wrong").first)
+            assertEquals(0, post("resources/list", JSONObject()).second!!
+                .getJSONObject("result").getJSONArray("resources").length())
+            assertEquals(0, post("resources/templates/list", JSONObject()).second!!
+                .getJSONObject("result").getJSONArray("resourceTemplates").length())
+            assertEquals(-32002, post("resources/read", JSONObject().put("uri", "file:///private.txt"))
+                .second!!.getJSONObject("error").getInt("code"))
+            assertEquals(-32601, post("unknown/method", JSONObject()).second!!.getJSONObject("error").getInt("code"))
+            assertEquals(0, calls.get())
             val list = post("tools/list", JSONObject()).second!!.getJSONObject("result").getJSONArray("tools")
             assertEquals(1, list.length())
             assertEquals("open_in_codex", list.getJSONObject(0).getString("name"))

@@ -45,22 +45,26 @@ class RemoteEnvironmentProtocolTest {
     }
 
     @Test fun idleForkIsReboundAndRunningMismatchCannotBeChanged() = runBlocking {
-        var selected = JSONObject()
+        var selected = JSONObject().put("id", "fork")
         val calls = mutableListOf<String>()
         val request: suspend (String, JSONObject) -> JSONObject = { method, params ->
             calls += method
             when (method) {
                 "thread/read" -> JSONObject().put("thread", selected)
-                "thread/settings/update" -> { selected = params; JSONObject() }
+                "thread/settings/update" -> { selected = JSONObject(params.toString()).put("id", params.getString("threadId")); JSONObject() }
                 else -> error(method)
             }
         }
         RemoteEnvironmentProtocol.confirmThread("fork", binding, false, request)
         assertTrue(binding.matches(selected))
         assertEquals(listOf("thread/read", "thread/settings/update", "thread/read"), calls)
-        selected = JSONObject()
+        selected = JSONObject().put("id", "fork")
         calls.clear()
         assertTrue(runCatching { RemoteEnvironmentProtocol.confirmThread("fork", binding, true, request) }.isFailure)
+        assertEquals(listOf("thread/read"), calls)
+        selected = JSONObject().put("id", "different")
+        calls.clear()
+        assertTrue(runCatching { RemoteEnvironmentProtocol.confirmThread("fork", binding, false, request) }.isFailure)
         assertEquals(listOf("thread/read"), calls)
     }
 }

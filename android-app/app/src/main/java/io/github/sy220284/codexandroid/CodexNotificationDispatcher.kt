@@ -14,6 +14,9 @@ internal object CodexNotificationDispatcher {
     suspend fun dispatch(vm: CodexViewModel, notification: CoreNotification) {
         with(vm) {
         val message = notification.wire
+        val account = notification.accountRevision ?: catalogWarmup.accountRevision.value
+        fun current() = bridge.isCurrentEvent(message) && catalogWarmup.accountRevision.value == account
+        if (!current()) return
         val method = notification.method
         val params = notification.params
         val threadId = params.optString("threadId")
@@ -158,7 +161,7 @@ internal object CodexNotificationDispatcher {
                     committed = true
                 })
             TimelineEventEngine.applyEvent(vm, notification, terminal)
-            if (!bridge.isCurrentEvent(message) || !committed) return
+            if (!current() || !committed) return
             if (!completed) {
                 if (ComposerProviderScope.isModelRejection(reason, turn.optJSONObject("error")?.optString("codexErrorInfo"))) {
                     catalogWarmup.modelRejected(threadId)
@@ -173,13 +176,14 @@ internal object CodexNotificationDispatcher {
             val finishedImages = execution?.images.orEmpty()
             if (finishedImages.isNotEmpty()) viewModelScope.launch {
                 for (path in finishedImages) {
+                    if (!current()) return@launch
                     try {
                         if (AttachmentRetentionPolicy.canRelease(
                                 path, composerDrafts.value.values,
                                 threadExecutions.value.values.flatMap { it.images } + pendingComposerImages.value
                             )) LocalImageAttachments.release(getApplication(), path)
                     } catch (failure: Exception) {
-                        errors.value = errors.value + ("attachments" to
+                        if (current()) errors.value = errors.value + ("attachments" to
                             (failure.message ?: "无法清理已完成任务的图片"))
                     }
                 }
@@ -219,7 +223,7 @@ internal object CodexNotificationDispatcher {
             threadId.isNotBlank() && (threadId != activeThread.value || threadId == hydratingThread) -> return
             method == "turn/diff/updated" -> latestDiff.value = params.optString("diff")
         }
-        if (threadId == activeThread.value && bridge.isCurrentEvent(message) &&
+        if (threadId == activeThread.value && current() &&
             !threadSwitching.value && !running.value && !loadingEarlier.value && !timelineCompacting &&
             method in TimelineEventReducer.methods && timeline.value.size > TimelineWindowStore.COMPACT_AT) {
             val epoch = timelineEpoch
@@ -228,14 +232,14 @@ internal object CodexNotificationDispatcher {
             timelineCompacting = true
             try {
                 val compacted = timelineWindow.compact(owner, snapshot, epoch)
-                if (timelineEpoch == epoch && activeThread.value == owner) {
+                if (current() && timelineEpoch == epoch && activeThread.value == owner) {
                     // Concurrent send may append a pending user item while disk I/O runs.
                     val retained = timeline.value.drop(snapshot.size - compacted.size)
                     timeline.value = retained
                 }
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
-                errors.value = errors.value + ("timeline" to
+                if (current()) errors.value = errors.value + ("timeline" to
                     (failure.message ?: "会话历史无法暂存，当前记录仍保留在内存"))
             } finally { timelineCompacting = false }
         }

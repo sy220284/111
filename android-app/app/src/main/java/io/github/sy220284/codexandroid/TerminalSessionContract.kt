@@ -7,13 +7,11 @@ import java.util.Base64
 
 /** A command is confirmed in the UI before this protocol request is sent. */
 object TerminalSessionContract {
-    /** Android currently runs the core under the app UID. This policy is a
-     * protocol declaration, not a verified OS-level sandbox. */
-    private fun sandbox(networkEnabled: Boolean) = JSONObject()
-        .put("type", "externalSandbox")
-        .put("networkAccess", if (networkEnabled) "enabled" else "restricted")
+    /** The local core shares the app UID. Declare the real permission mode
+     * instead of presenting an unverified external sandbox as isolation. */
+    private fun localPermissionPolicy() = JSONObject().put("type", "dangerFullAccess")
 
-    internal const val ACCESS_NOTICE = "终端与本机运行核心共享应用权限，可访问工作区外的应用可读写文件；请仅运行可信命令。"
+    internal const val ACCESS_NOTICE = "终端与本机运行核心共享应用权限，没有独立的系统沙箱；命令可访问应用有权访问的本机文件与网络。请仅运行可信命令。"
 
     /** Fixed, user-initiated tool probe: no caller-supplied script, no stdin. */
     internal fun developerProbe(cwd: String): JSONObject {
@@ -40,10 +38,10 @@ object TerminalSessionContract {
             .put("command", JSONArray().put("/system/bin/sh").put("-c").put(script))
             .put("cwd", cwd)
             .put("timeoutMs", 30000)
-            .put("sandboxPolicy", sandbox(false))
+            .put("sandboxPolicy", localPermissionPolicy())
     }
 
-    fun execute(command: String, cwd: String, processId: String, tty: Boolean = false, networkEnabled: Boolean = false): JSONObject {
+    fun execute(command: String, cwd: String, processId: String, tty: Boolean = false): JSONObject {
         require(command.isNotBlank()) { "请输入要执行的命令" }
         require(cwd.isNotBlank()) { "工作目录不可为空" }
         require(processId.isNotBlank()) { "缺少终端会话标识" }
@@ -60,7 +58,7 @@ object TerminalSessionContract {
                     put("size", JSONObject().put("rows", 24).put("cols", 80))
                 }
             }
-            .put("sandboxPolicy", sandbox(networkEnabled))
+            .put("sandboxPolicy", localPermissionPolicy())
     }
 
     fun write(processId: String, line: String): JSONObject {

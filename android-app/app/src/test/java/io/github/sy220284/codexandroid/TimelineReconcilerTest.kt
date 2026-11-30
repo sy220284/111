@@ -261,6 +261,28 @@ class TimelineReconcilerTest {
         assertEquals("commentary", updated.first().phase)
     }
 
+    @Test fun retriedStreamUsesAuthoritativeCompletedBodyAndDoesNotDuplicateFinalRows() {
+        fun raw(body: String) = org.json.JSONObject().put("id", "answer").put("type", "agentMessage")
+            .put("phase", "final_answer").put("text", body)
+        fun params(item: org.json.JSONObject) = org.json.JSONObject().put("turnId", "turn").put("item", item)
+        var timeline = TimelineEventReducer.reduce("item/started", params(raw("")), emptyList())
+        val delta = org.json.JSONObject().put("turnId", "turn").put("itemId", "answer").put("delta", "前半")
+        timeline = TimelineEventReducer.reduce("item/agentMessage/delta", delta, timeline)
+        timeline = TimelineEventReducer.reduce("item/started", params(raw("")), timeline)
+        timeline = TimelineEventReducer.reduce("item/agentMessage/delta", delta, timeline)
+        val completed = params(raw("前半后半"))
+        timeline = TimelineEventReducer.reduce("item/completed", completed, timeline)
+        timeline = TimelineEventReducer.reduce("item/completed", completed, timeline)
+        assertEquals(listOf("answer"), timeline.map { it.id })
+        assertEquals("前半后半", timeline.single().text)
+        val final = org.json.JSONObject().put("turn", org.json.JSONObject().put("id", "turn")
+            .put("status", "completed").put("items", org.json.JSONArray().put(raw("前半后半"))))
+        timeline = TimelineEventReducer.reduce("turn/completed", final, timeline)
+        assertEquals(1, timeline.count { it.kind == "agentMessage" })
+        assertEquals("前半后半", timeline.first { it.id == "answer" }.text)
+        assertEquals(timeline, TimelineEventReducer.reduce("item/agentMessage/delta", delta, timeline))
+    }
+
     @Test fun disconnectRetainsTextWithoutInventingNativeTurnOutcome() {
         val item = TimelineItem("f", "agentMessage", "收到的内容", "streaming", turnId = "t", phase = "final_answer")
         val disconnected = TimelineEventReducer.connectionLost(listOf(item), "t")

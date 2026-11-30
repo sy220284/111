@@ -3,20 +3,27 @@ package io.github.sy220284.codexandroid
 import android.content.ContentResolver
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.io.File
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 internal data class RemoteDeliveryRequest(val thread: String, val binding: RemoteExecutionBinding,
-    val target: String, val epoch: Long, val revision: Long) {
+    val target: String, val epoch: Long, val revision: Long, val conversationEpoch: Long) {
+    fun matches(currentThread: String?, currentSession: Long?, currentAccount: Long,
+        currentConversationEpoch: Long): Boolean =
+        currentThread == thread && currentSession == epoch && currentAccount == revision &&
+            currentConversationEpoch == conversationEpoch
+
     fun owns(vm: CodexViewModel): Boolean =
-        vm.activeThread.value == thread && vm.bridge.connectedSession.value == epoch &&
-            vm.catalogWarmup.accountRevision.value == revision && !vm.threadSwitching.value &&
+        matches(vm.activeThread.value, vm.bridge.connectedSession.value,
+            vm.catalogWarmup.accountRevision.value, vm.timelineEpoch) && !vm.threadSwitching.value &&
             !AppDataTransfer.state.value.busy && !AppDataTransfer.state.value.pendingRestore &&
             vm.conversationState.value.remote == binding && vm.remoteBindings.forThread(thread) == binding
 }
@@ -103,13 +110,19 @@ internal object RemoteDirectory {
 
 internal object RemoteFileDelivery {
     const val METHOD = "android/remoteFile/readChunk"
-    private val lock = Mutex()
+    private val downloadAdmission = Semaphore(RemoteTransferPool.MAX_FILES)
+    private val poolMonitor = Any()
     private var checkpoints: RemoteTransferPool? = null
+
+    private fun pool(cacheDir: File): RemoteTransferPool = synchronized(poolMonitor) {
+        checkpoints ?: RemoteTransferPool(File(cacheDir, "remote-delivery")).also { checkpoints = it }
+    }
     data class Selection(val relative: String, val filename: String)
     data class Payload(val name: String, val size: Long, val sha256: String,
-        internal val ticket: RemoteTransferPool.Ticket, internal val request: RemoteDeliveryRequest) {
+        internal val ticket: RemoteTransferPool.Ticket, internal val request: RemoteDeliveryRequest) : AutoCloseable {
         internal val entry get() = ticket.entry
         val durableResume: Boolean get() = entry.source.resumeKey != null
+        override fun close() = ticket.close()
     }
     fun selection(binding: RemoteExecutionBinding, target: String): Selection {
         require(target.length in 1..4096 && target.none(Char::isISOControl)) { "无效远端文件路径" }
@@ -129,11 +142,10 @@ internal object RemoteFileDelivery {
         }
         return Selection(parts.joinToString(if (windows) "\\" else "/"), parts.last())
     }
-    suspend fun load(vm: CodexViewModel, thread: String, binding: RemoteExecutionBinding,
-        target: String, epoch: Long, revision: Long, cacheDir: File,
-        onProgress: suspend (Long, Long) -> Unit = { _, _ -> }): Payload = lock.withLock {
+    suspend fun load(vm: CodexViewModel, ownerRequest: RemoteDeliveryRequest, cacheDir: File,
+        onProgress: suspend (Long, Long) -> Unit = { _, _ -> }): Payload = downloadAdmission.withPermit {
+        val (thread, binding, target, epoch, revision) = ownerRequest
         val selected = selection(binding, target)
-        val ownerRequest = RemoteDeliveryRequest(thread, binding, target, epoch, revision)
         val access = RemoteWorkspaceAccess(vm, ownerRequest)
         fun owns() = access.owns()
         suspend fun request(method: String, params: JSONObject) = access.request(method, params)
@@ -167,56 +179,83 @@ internal object RemoteFileDelivery {
         val owner = org.json.JSONArray().put(epoch).put(revision).put(thread).put(binding.id).put(binding.endpoint)
             .put(binding.cwd).put(selected.relative).toString()
         check(owns()) { "远端会话或账号已变化" }
-        val pool = checkpoints ?: RemoteTransferPool(File(cacheDir, "remote-delivery")).also { checkpoints = it }
-        val ticket = withContext(Dispatchers.IO) {
-            check(owns()) { "远端会话或账号已变化" }
-            pool.begin(RemoteTransferCheckpoint.Source(owner, size, sha, durableKey))
-        }
-        val store = ticket.store
-        val entry = ticket.entry
-        val firstBytes = withContext(Dispatchers.Default) {
-            decode(first, minOf(size, RemoteTransferCheckpoint.CHUNK_BYTES.toLong()))
-        }
-        onProgress(entry.offset, size)
-        while (entry.offset < size) {
-            coroutineContext.ensureActive()
-            check(owns()) { "远端会话已变化" }
-            val offset = entry.offset
-            val bytes = if (offset == 0L) firstBytes else {
-                val result = chunk(offset, version)
-                check(result.getLong("size") == size && result.getString("version") == version &&
-                    result.isNull("sha256")) { "远端源文件已变化" }
-                withContext(Dispatchers.Default) {
-                    decode(result, minOf(size - offset, RemoteTransferCheckpoint.CHUNK_BYTES.toLong()))
-                }
-            }
-            withContext(Dispatchers.IO) {
+        val pool = pool(cacheDir)
+        // Publish the lease inside the IO block, so prompt cancellation on
+        // return from withContext cannot lose the only reference to a live slot.
+        var retained: RemoteTransferPool.Ticket? = null
+        var handedOff = false
+        try {
+            val ticket = withContext(Dispatchers.IO) {
                 check(owns()) { "远端会话或账号已变化" }
-                store.append(entry, offset, bytes)
+                pool.begin(RemoteTransferCheckpoint.Source(owner, size, sha, durableKey)).also { retained = it }
+            }
+            val store = ticket.store
+            val entry = ticket.entry
+            val firstBytes = withContext(Dispatchers.Default) {
+                decode(first, minOf(size, RemoteTransferCheckpoint.CHUNK_BYTES.toLong()))
             }
             onProgress(entry.offset, size)
+            while (entry.offset < size) {
+                coroutineContext.ensureActive()
+                check(owns()) { "远端会话已变化" }
+                val offset = entry.offset
+                val bytes = if (offset == 0L) firstBytes else {
+                    val result = chunk(offset, version)
+                    check(result.getLong("size") == size && result.getString("version") == version &&
+                        result.isNull("sha256")) { "远端源文件已变化" }
+                    withContext(Dispatchers.Default) {
+                        decode(result, minOf(size - offset, RemoteTransferCheckpoint.CHUNK_BYTES.toLong()))
+                    }
+                }
+                withContext(Dispatchers.IO) {
+                    check(owns()) { "远端会话或账号已变化" }
+                    store.append(entry, offset, bytes)
+                }
+                onProgress(entry.offset, size)
+            }
+            withContext(Dispatchers.IO) {
+                val ctx = coroutineContext
+                store.verify(entry) { ctx.ensureActive(); check(owns()) { "远端会话或账号已变化" } }
+            }
+            check(owns()) { "远端会话已变化" }
+            coroutineContext.ensureActive()
+            Payload(selected.filename, size, sha, ticket, ownerRequest).also { handedOff = true }
+        } finally {
+            if (!handedOff) retained?.close()
         }
-        withContext(Dispatchers.IO) {
-            val ctx = coroutineContext
-            store.verify(entry) { ctx.ensureActive(); check(owns()) { "远端会话或账号已变化" } }
-        }
-        check(owns()) { "远端会话已变化" }
-        Payload(selected.filename, size, sha, ticket, ownerRequest)
     }
 
     suspend fun save(vm: CodexViewModel, resolver: ContentResolver, destination: Uri, payload: Payload,
-        onVerified: suspend (Long) -> Unit = {}, onWritten: suspend () -> Unit = {}) = lock.withLock {
-        AppDataTransfer.withLocalMutation {
-        val ctx = coroutineContext
-        fun permit() {
-            ctx.ensureActive()
-            check(payload.request.owns(vm)) { "文件交付授权已变化，须重新读取" }
+        onVerified: suspend (Long) -> Unit = {}, onWritten: suspend () -> Unit = {},
+        onCommitted: suspend () -> Unit = {}) {
+        var handedOff = false
+        try {
+            payload.ticket.acquireSave().use {
+                AppDataTransfer.withLocalMutation {
+                    val ctx = coroutineContext
+                    fun permit() {
+                        ctx.ensureActive()
+                        payload.ticket.requireActive()
+                        check(payload.request.owns(vm)) { "文件交付授权已变化，须重新读取" }
+                    }
+                    handedOff = true
+                    VerifiedDocumentDelivery.saveNewDocument(resolver, destination, payload.entry.file, payload.size,
+                        expectedHash = payload.sha256, permit = ::permit,
+                        beforeWrite = { payload.ticket.store.verify(payload.entry, ::permit) },
+                        onWritten = { withContext(Dispatchers.Main.immediate) { permit(); onWritten() } },
+                        onVerified = { count -> withContext(Dispatchers.Main.immediate) { permit(); onVerified(count) } },
+                        onCommitted = { withContext(NonCancellable + Dispatchers.Main.immediate) { onCommitted() } })
+                }
+            }
+        } catch (failure: Exception) {
+            if (!handedOff) {
+                val removed = withContext(NonCancellable + Dispatchers.IO) {
+                    VerifiedDocumentDelivery.discardNewDocument(resolver, destination)
+                }
+                if (!removed && failure !is CancellationException)
+                    throw java.io.IOException((failure.message ?: "文件交付失败") + "；未完成文件无法清理", failure)
+            }
+            throw failure
         }
-        VerifiedDocumentDelivery.saveNewDocument(resolver, destination, payload.entry.file, payload.size,
-            expectedHash = payload.sha256, permit = ::permit,
-            beforeWrite = { payload.ticket.store.verify(payload.entry, ::permit) },
-            onWritten = { withContext(Dispatchers.Main.immediate) { permit(); onWritten() } },
-            onVerified = { count -> withContext(Dispatchers.Main.immediate) { permit(); onVerified(count) } })
-    }
     }
 }

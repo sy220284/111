@@ -18,10 +18,14 @@ internal class TurnCompletionCommit(
 internal object TimelineEventEngine {
     suspend fun applyEvent(vm: CodexViewModel, event: CoreNotification, completion: TurnCompletionCommit? = null): Boolean {
         val thread = event.params.getString("threadId")
+        val account = event.accountRevision ?: vm.catalogWarmup.accountRevision.value
+        fun current() = vm.bridge.isCurrentEvent(event.wire) &&
+            vm.catalogWarmup.accountRevision.value == account
         fun canFinish(state: ActiveConversationContext, accepted: TurnCompletionCommit?) = accepted != null &&
             state.threadId == thread && (state.turnId.isNullOrBlank() || state.turnId == accepted.turnId)
-        fun visible() = vm.activeThread.value == thread && vm.hydratingThread != thread
-        while (vm.bridge.isCurrentEvent(event.wire)) {
+        fun visible() = vm.activeThread.value == thread && vm.hydratingThread != thread &&
+            vm.conversationState.value.source?.matches(vm.bridge.connectedSession.value, account) == true
+        while (current()) {
             val selected = visible()
             val before = if (selected) vm.timeline.value else vm.liveTimelines.snapshot(thread)
             val epoch = vm.timelineEpoch
@@ -30,12 +34,12 @@ internal object TimelineEventEngine {
                     TimelineEventReducer.reduce(event.method, event.params, before.orEmpty(), event.mergedDelta)
                 }
             } catch (failure: InvalidNativeSummaryIndex) {
-                if (vm.bridge.isCurrentEvent(event.wire))
+                if (current())
                     vm.errors.value = vm.errors.value + ("protocol" to (failure.message ?: "摘要分段协议错误"))
                 // Keep consuming events. A completed item supplies the authoritative full summary.
                 return false
             }
-            if (!vm.bridge.isCurrentEvent(event.wire)) return false
+            if (!current()) return false
             if (selected != visible()) continue
             if (selected) {
                 if (vm.timelineEpoch != epoch || vm.timeline.value !== before) continue

@@ -479,6 +479,7 @@ jobs:
             android-app/tools/prepare_android_remote_delivery.py
             android-app/tools/test_prepare_android_remote_delivery.py
       - name: 使用官方 Rust 和 Cargo 缓存
+        id: provider-rust-setup
         uses: ./.github/actions/ci-rust
       - name: 执行国内目录、端点绑定及合成工具回传测试
         working-directory: upstream/codex/codex-rs
@@ -486,19 +487,68 @@ jobs:
           set -euo pipefail
           CARGO_BUILD_JOBS="$(python3 "$GITHUB_WORKSPACE/tools/build/build_progress.py" --jobs rust)"
           export CARGO_BUILD_JOBS
-          cargo test --locked -p codex-models-manager --lib android_catalog_version_tests
-          cargo test --locked -p codex-core --lib authoritative_model_effort
-          cargo test --locked -p codex-models-manager --lib image_input
-          cargo test --locked -p codex-model-provider --lib domestic_
-          cargo test --locked -p codex-model-provider-info --lib domestic_workspace_tests
-          cargo test --locked -p codex-api --lib body_model_reporting
-          cargo test --locked -p codex-api --lib map_http_error_classifies_provider_codes
-          cargo test --locked -p codex-api --lib statusless_model_errors_have_no_http_status
-          cargo test --locked -p codex-core --test all pre_sampling_compact_falls_back_when_previous_model_is_not_found
-          cargo test --locked -p codex-core --test all pre_sampling_compact_runs_after_resume_and_switch_to_smaller_model
-          cargo test --locked -p codex-core --test all body_after_prefix_model_switch_budget_compacts_with_next_model
-          cargo test --locked -p codex-app-server --test all media_sample_native_
+          failed=0
+          run_case() {
+            if "$@"; then
+              printf '回归通过：%s\n' "$*"
+            else
+              printf '回归失败：%s\n' "$*" >&2
+              failed=1
+            fi
+          }
+          run_case cargo test --locked -p codex-models-manager --lib android_catalog_version_tests
+          run_case cargo test --locked -p codex-core --lib authoritative_model_effort
+          run_case cargo test --locked -p codex-models-manager --lib image_input
+          run_case cargo test --locked -p codex-model-provider --lib domestic_
+          run_case cargo test --locked -p codex-model-provider-info --lib domestic_workspace_tests
+          run_case cargo test --locked -p codex-api --lib body_model_reporting
+          run_case cargo test --locked -p codex-api --lib map_http_error_classifies_provider_codes
+          run_case cargo test --locked -p codex-api --lib statusless_model_errors_have_no_http_status
+          run_case cargo test --locked -p codex-core --test all pre_sampling_compact_falls_back_when_previous_model_is_not_found
+          run_case cargo test --locked -p codex-core --test all pre_sampling_compact_runs_after_resume_and_switch_to_smaller_model
+          run_case cargo test --locked -p codex-core --test all body_after_prefix_model_switch_budget_compacts_with_next_model
+          run_case cargo test --locked -p codex-app-server --test all media_sample_native_
+          exit "$failed"
+      - name: 验证模型目录超时
+        if: ${{ !cancelled() && steps.provider-rust-setup.outcome == 'success' }}
+        working-directory: upstream/codex/codex-rs
+        run: |
+          set -euo pipefail
+          CARGO_BUILD_JOBS="$(python3 "$GITHUB_WORKSPACE/tools/build/build_progress.py" --jobs rust)"
+          export CARGO_BUILD_JOBS
+          cargo test --locked -p codex-model-provider --lib catalog_deadline_returns_request_timeout 2>&1 | tee "$RUNNER_TEMP/catalog-timeout-tests.log"
+          grep -F "catalog_deadline_returns_request_timeout ... ok" "$RUNNER_TEMP/catalog-timeout-tests.log"
+      - name: 验证断流回退及阶段诊断
+        if: ${{ !cancelled() && steps.provider-rust-setup.outcome == 'success' }}
+        working-directory: upstream/codex/codex-rs
+        run: |
+          set -euo pipefail
+          CARGO_BUILD_JOBS="$(python3 "$GITHUB_WORKSPACE/tools/build/build_progress.py" --jobs rust)"
+          export CARGO_BUILD_JOBS
+          cargo test --locked -p codex-core --test all websocket_fallback_switches_to_http_after_retries_exhausted -- --nocapture 2>&1 | tee "$RUNNER_TEMP/response-retry-tests.log"
+          grep -F "retry-stack: turn completed" "$RUNNER_TEMP/response-retry-tests.log"
+          grep -F "test result: ok. 1 passed; 0 failed;" "$RUNNER_TEMP/response-retry-tests.log"
+      - name: 验证跨回合保持 HTTP 回退
+        if: ${{ !cancelled() && steps.provider-rust-setup.outcome == 'success' }}
+        working-directory: upstream/codex/codex-rs
+        run: |
+          set -euo pipefail
+          CARGO_BUILD_JOBS="$(python3 "$GITHUB_WORKSPACE/tools/build/build_progress.py" --jobs rust)"
+          export CARGO_BUILD_JOBS
+          cargo test --locked -p codex-core --test all websocket_fallback_is_sticky_across_turns 2>&1 | tee "$RUNNER_TEMP/response-retry-sticky-tests.log"
+          grep -F "websocket_fallback_is_sticky_across_turns ... ok" "$RUNNER_TEMP/response-retry-sticky-tests.log"
+      - name: 验证会话索引安全修复
+        if: ${{ !cancelled() && steps.provider-rust-setup.outcome == 'success' }}
+        working-directory: upstream/codex/codex-rs
+        run: |
+          set -euo pipefail
+          CARGO_BUILD_JOBS="$(python3 "$GITHUB_WORKSPACE/tools/build/build_progress.py" --jobs rust)"
+          export CARGO_BUILD_JOBS
+          cargo test --locked -p codex-rollout --lib filesystem_repair_ 2>&1 | tee "$RUNNER_TEMP/rollout-repair-tests.log"
+          grep -F "filesystem_repair_updates_only_moved_identical_rollout ... ok" "$RUNNER_TEMP/rollout-repair-tests.log"
+          grep -F "filesystem_repair_preserves_existing_rollout_path ... ok" "$RUNNER_TEMP/rollout-repair-tests.log"
       - name: 验证工作站真实文件安全读取并构建 Linux 执行器
+        if: ${{ !cancelled() && steps.provider-rust-setup.outcome == 'success' }}
         working-directory: upstream/codex/codex-rs
         run: |
           set -euo pipefail

@@ -22,7 +22,7 @@ import java.io.File
 
 /** 编辑器为独立全屏任务：所有关闭路径共享未保存保护，文件操作离开 UI 线程。 */
 @Composable
-internal fun FileEditor(file: File, root: File, onBack: () -> Unit) {
+internal fun FileEditor(file: File, root: File, saveMutation: suspend (() -> Unit) -> Unit, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -112,7 +112,12 @@ internal fun FileEditor(file: File, root: File, onBack: () -> Unit) {
                         failure = null
                         scope.launch {
                             try {
+                                // Even if the exclusive workspace lease is refused,
+                                // keep the edited text for retry or process recovery.
                                 AppDataTransfer.mutateLocal {
+                                    store.save(root, file, WorkspaceEditorDraft(expected, submitted))
+                                }
+                                saveMutation {
                                     WorkspaceFileActions.saveEditableText(root, file, expected, submitted)
                                     store.clear(root, file)
                                 }
@@ -122,6 +127,11 @@ internal fun FileEditor(file: File, root: File, onBack: () -> Unit) {
                                 saved = true
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
+                            } catch (conflict: WorkspaceEditConflict) {
+                                original = conflict.diskText
+                                recovered = true
+                                recoveredConflict = submitted != conflict.diskText
+                                failure = conflict.message
                             } catch (error: Exception) {
                                 failure = PresentationPolicy.readableError(error.message ?: "保存失败")
                             } finally {

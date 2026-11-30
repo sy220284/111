@@ -680,7 +680,8 @@ pub(crate) async fn run_turn(
                 .instrument(trace_span!("run_turn.prepare_sampling_request_input"))
                 .await;
 
-            run_sampling_request(
+            // Keep the complete retry state machine separate from the turn future.
+            Box::pin(run_sampling_request(
                 Arc::clone(&sess),
                 Arc::clone(&step_context),
                 Arc::clone(&turn_context.extension_data),
@@ -689,7 +690,7 @@ pub(crate) async fn run_turn(
                 sampling_request_input,
                 &mut unfinished_plan_id,
                 cancellation_token.child_token(),
-            )
+            ))
             .await
         }
         .await;
@@ -2274,7 +2275,8 @@ async fn run_sampling_request(
         let submitted_media: Vec<_> = [MediaInputKind::Image, MediaInputKind::Audio].into_iter().filter(|kind| prompt.input.iter().any(|item| response_item_has_media(item, *kind))).collect();
         let mut draining_for_mailbox = false;
         let tool_cancellation = cancellation_token.child_token();
-        let result = try_run_sampling_request(
+        // Each attempt owns a large stream-processing state independently.
+        let result = Box::pin(try_run_sampling_request(
             &mut sampling_request,
             tool_runtime.clone(),
             Arc::clone(&sess),
@@ -2289,7 +2291,7 @@ async fn run_sampling_request(
             cancellation_token.child_token(),
             &mut draining_for_mailbox,
             &tool_cancellation,
-        )
+        ))
         .await;
         if SamplingInterrupt::enabled(&turn_context) && tool_cancellation.is_cancelled() {
             return Err(CodexErr::TurnAborted);
@@ -2339,7 +2341,7 @@ async fn run_sampling_request(
                 return Err(err);
             }
         }
-        let retry = handle_response_stream_error(
+        let retry = Box::pin(handle_response_stream_error(
             &mut retry_state,
             max_retries,
             err,
@@ -2347,7 +2349,7 @@ async fn run_sampling_request(
             &sess,
             &step_context,
             ResponsesStreamRequest::Sampling,
-        )
+        ))
         .or_cancel(&preempt)
         .or_cancel(&cancellation_token)
         .await?;
@@ -3254,7 +3256,9 @@ async fn try_run_sampling_request(
     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
     let interrupt_at_boundary = SamplingInterrupt::enabled(&turn_context);
     let mut stream_request = async |prompt: Arc<Prompt>| {
-        let send = client_session
+        // Keep the transport and interrupt futures on the heap, including
+        // the retry state on Android and test-worker stacks.
+        let send = Box::pin(client_session
             .open_model_response(
                 &prompt,
                 &step_context.settings.model_info,
@@ -3267,13 +3271,13 @@ async fn try_run_sampling_request(
                 responses_metadata,
                 &inference_trace,
             )
-            .instrument(trace_span!("stream_request"));
-        let send = async {
+            .instrument(trace_span!("stream_request")));
+        let send = Box::pin(async {
             if interrupt_at_boundary {
                 SamplingInterrupt::register(&sess, &turn_context, tool_cancellation).await?;
             }
             send.await
-        };
+        });
         sampling_request
             .open(
                 &sess,

@@ -42,24 +42,45 @@ internal class SidebarUiState(initialIndex: Int = 0, initialOffset: Int = 0) {
     var fullText by mutableStateOf(false)
     var archived by mutableStateOf(false)
     var projectOnly by mutableStateOf(false)
-    val scroll = LazyListState(initialIndex, initialOffset)
+    // Persist coordinates only. LazyListState owns live layout/prefetch handles
+    // and must never outlive the mounted list that attached them.
+    var savedIndex = initialIndex
+        private set
+    var savedOffset = initialOffset
+        private set
+    fun savePosition(index: Int, offset: Int) {
+        savedIndex = index
+        savedOffset = offset
+    }
     fun resetFilter() { search = ""; fullText = false; archived = false; projectOnly = false }
     companion object {
         val Saver = listSaver<SidebarUiState, Int>(
-            save = { listOf(it.scroll.firstVisibleItemIndex, it.scroll.firstVisibleItemScrollOffset) },
+            save = { listOf(it.savedIndex, it.savedOffset) },
             restore = { SidebarUiState(it[0], it[1]) })
     }
 }
 
-/** The fixed sidebar chrome does not own directory subscriptions. Keep the
- * normal prepared data warm; deactivate the interactive list's composition
- * while closed, retaining only reusable native layout nodes. */
+@Composable
+private fun rememberSidebarScroll(state: SidebarUiState): LazyListState {
+    val scroll = remember(state) { LazyListState(state.savedIndex, state.savedOffset) }
+    LaunchedEffect(state, scroll) {
+        snapshotFlow { scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset }
+            .collect { (index, offset) -> state.savePosition(index, offset) }
+    }
+    DisposableEffect(state, scroll) {
+        onDispose { state.savePosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset) }
+    }
+    return scroll
+}
+
+/** Keep prepared directory data warm outside the interactive list. Dispose
+ * closed layout nodes instead of retaining deactivated lazy subcompositions. */
 @Composable
 internal fun SidebarDirectorySurface(vm: CodexViewModel, onOpenThread: (String) -> Unit,
     state: SidebarUiState, continuationLabel: String?, active: Boolean, publishDirectory: Boolean) {
     val normal = collectNormalSessionDirectory(vm, publishDirectory)
-    key(normal.scope.account, normal.scope.session) {
-        ReusableContentHost(active = active) {
+    if (active) {
+        key(normal.scope.account, normal.scope.session) {
             SidebarSessions(vm, onOpenThread, modifier = Modifier.fillMaxSize(), uiState = state,
                 continuationLabel = continuationLabel, active = active,
                 publishDirectory = publishDirectory, normalDirectory = normal)
@@ -76,6 +97,7 @@ internal fun SidebarSessions(
     normalDirectory: NormalSessionDirectory
 ) {
     val state = uiState ?: rememberSaveable(saver = SidebarUiState.Saver) { SidebarUiState() }
+    val scroll = rememberSidebarScroll(state)
     val searchHistory by vm.sessions.recentSearches.state.collectAsStateWithLifecycle()
     val data by vm.data.collectEntries("sidebarThreads", "archivedThreads")
     val loading by vm.loading.collectProjection { it.intersect(setOf("sidebarThreads", "archivedThreads", "threadLibraryAction", "threadLibraryBulk")) }
@@ -152,7 +174,7 @@ internal fun SidebarSessions(
     val remote by vm.conversationState.collectProjection { it.remote }
     val directoryInput = SessionDirectoryInput(SessionDirectoryScope(session, accountRevision, section?.id,
         fullText, archived, query, state.projectOnly, workspace, remote), response, sectionRows,
-        answerVersions, searchResult, pins)
+        answerVersions, searchResult, pins, activeId, executions.keys)
     // Only an exact normal-scope match consumes the prewarmed directory.
     // Search, archive, section and project filters retain their own existing query.
     val directory by if (directoryInput.scope == normalDirectory.scope) normalDirectory.presentation
@@ -188,7 +210,7 @@ internal fun SidebarSessions(
             delay(250)
             vm.sessions.search(state.search, state.archived)
         } else vm.sessions.search("", state.archived)
-        if (state.searching) state.scroll.scrollToItem(0)
+        if (state.searching) scroll.scrollToItem(0)
         selection = false
         selectedIds = emptySet()
     }
@@ -262,6 +284,7 @@ internal fun SidebarSessions(
                 color = Ink.muted, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
         }
         SidebarSessionsContent(ordered = rows, modifier = Modifier.weight(1f).fillMaxWidth(),
+            prepared = directory?.getOrNull()?.takeIf { it.rows === rows },
             connected = connected, activeId = activeId, running = running, switching = busy,
             onOpenThread = { id ->
                 val row = rows.firstOrNull { SessionListPolicy.id(it) == id }
@@ -272,7 +295,7 @@ internal fun SidebarSessions(
                 }
             },
             liveActivities = currentActivities, liveExecutions = executions,
-            onStopThread = vm::interruptThread, uiState = state, pinned = visiblePins,
+            onStopThread = vm::interruptThread, uiState = state, pinned = visiblePins, scroll = scroll,
             readStates = receipts, approvalsByThread = approvals, activeWorkspace = workspace,
             selectedIds = selectedIds, selecting = selection,
             onLongPress = { row -> if (!selection) menu = row else if (canManage(row)) toggle(SessionListPolicy.id(row)) })
@@ -369,35 +392,25 @@ internal fun SidebarSessionsContent(
     uiState: SidebarUiState? = null, pinned: Set<String> = emptySet(),
     readStates: Map<String, JSONObject> = emptyMap(), approvalsByThread: Map<String, Int> = emptyMap(),
     activeWorkspace: String = "", selectedIds: Set<String> = emptySet(), selecting: Boolean = false,
-    onLongPress: ((JSONObject) -> Unit)? = null
+    onLongPress: ((JSONObject) -> Unit)? = null,
+    scroll: LazyListState? = null,
+    prepared: SessionDirectoryPresentation? = null
 ) {
     val state = uiState ?: rememberSaveable(saver = SidebarUiState.Saver) { SidebarUiState() }
+    val listState = scroll ?: rememberSidebarScroll(state)
     // Preserve server ordering within each group; do not rearrange search or bulk selections.
     val searching = state.searching
     val archived = state.archived
     val runningIds = liveExecutions.keys
-    // A single pass over the already ordered directory; finite buckets preserve
-    // source order and avoid groupBy maps and sorting in the display path.
-    val grouped = remember(ordered, searching, selecting, archived, pinned, activeId, runningIds) {
+    // The normal directory's groups were prepared before opening the drawer.
+    // A scope-changing UI action can use the current projection immediately.
+    val grouped = remember(ordered, searching, selecting, archived, pinned, activeId, runningIds, prepared) {
         if (searching || selecting) listOf("" to ordered)
         else if (archived) listOf("已归档" to ordered)
-        else {
-            val buckets = Array(4) { ArrayList<JSONObject>() }
-            for (row in ordered) {
-                val id = SessionListPolicy.id(row)
-                val bucket = when {
-                    id in pinned -> 0
-                    id == activeId -> 1
-                    id in runningIds -> 2
-                    else -> 3
-                }
-                buckets[bucket].add(row)
-            }
-            listOf("置顶", "当前会话", "后台运行", "历史会话")
-                .mapIndexedNotNull { index, label -> buckets[index].takeIf { it.isNotEmpty() }?.let { label to it } }
-        }
+        else prepared?.takeIf { it.rows === ordered && it.matchesGroups(activeId, runningIds) }?.groups
+            ?: groupSessionDirectory(ordered, pinned, activeId, runningIds)
     }
-    LazyColumn(state = state.scroll, modifier = modifier.fillMaxWidth().testTag("sidebar-thread-list"),
+    LazyColumn(state = listState, modifier = modifier.fillMaxWidth().testTag("sidebar-thread-list"),
         verticalArrangement = Arrangement.spacedBy(3.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
         grouped.forEach { (label, entries) ->
             if (label.isNotBlank() && entries.isNotEmpty()) item(key = "session-group:$label", contentType = "session-group") {

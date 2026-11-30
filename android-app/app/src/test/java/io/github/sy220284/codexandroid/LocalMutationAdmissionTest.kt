@@ -28,6 +28,28 @@ class LocalMutationAdmissionTest {
         assertEquals(0, AppDataTransfer.localMutations.value)
     }
 
+    @Test fun workspaceWriteExcludesOtherMutationsAndReleasesOnCancellation() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val admit: (() -> Unit) -> Boolean = { action -> action(); true }
+        val job = async {
+            AppDataTransfer.withWorkspaceMutation(admit) {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        entered.await()
+        try {
+            assertTrue(AppDataTransfer.workspaceWriting.value)
+            assertTrue(runCatching { AppDataTransfer.withLocalMutation { error("unexpected") } }.isFailure)
+            assertTrue(runCatching { AppDataTransfer.withWorkspaceMutation(admit) { error("unexpected") } }.isFailure)
+        } finally { job.cancelAndJoin() }
+        assertFalse(AppDataTransfer.workspaceWriting.value)
+        assertEquals("ok", AppDataTransfer.withLocalMutation { "ok" })
+        assertTrue(runCatching { AppDataTransfer.withWorkspaceMutation({ false }) { error("unexpected") } }.isFailure)
+        assertFalse(AppDataTransfer.workspaceWriting.value)
+    }
+
     @Test fun busyTransferRejectsMutationAndDeferredDraftSaveResumes() = runBlocking {
         val previous = AppDataTransfer.state.value
         AppDataTransfer.state.value = DataTransferState(busy = true)

@@ -155,18 +155,32 @@ impl OpenAiModelsEndpoint {
         client_version: &str,
         http_client_factory: HttpClientFactory,
     ) -> CoreResult<ModelsEndpointResponse> {
-        timeout(
+        let started = std::time::Instant::now();
+        let mut phase = "resolve_auth";
+        match timeout(
             MODELS_REFRESH_TIMEOUT,
-            self.fetch_models(client_version, http_client_factory),
+            self.fetch_models(client_version, http_client_factory, &mut phase),
         )
         .await
-        .map_err(|_| CodexErr::RequestTimeout)?
+        {
+            Ok(result) => result,
+            Err(_) => {
+                // Do not log URLs, headers, provider credentials, or response bodies.
+                tracing::warn!(
+                    phase,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "model catalog refresh timed out"
+                );
+                Err(CodexErr::RequestTimeout)
+            }
+        }
     }
 
     async fn fetch_models(
         &self,
         client_version: &str,
         http_client_factory: HttpClientFactory,
+        phase: &mut &'static str,
     ) -> CoreResult<ModelsEndpointResponse> {
         let resolved = resolve_request_auth(
             self.provider_info.clone(),
@@ -215,6 +229,7 @@ impl OpenAiModelsEndpoint {
             .bind_http_client_factory(http_client_factory)
             .map_err(|error| map_api_error(error.into()))?;
         resolved.validate_headers(&api_provider.headers)?;
+        *phase = "compose_auth";
         let resolved = compose_auth(
             &self.provider_info,
             self.gateway_auth_manager.as_ref(),
@@ -257,7 +272,9 @@ impl OpenAiModelsEndpoint {
             if !crate::domestic_catalog::is_domestic_live_catalog(self.provider_info.base_url.as_deref()) {
                 return Err(CodexErr::InvalidRequest("domestic account model discovery is not yet supported for this endpoint".into()));
             }
+            *phase = "transport_setup";
             let transport = self.transport_builder.build(http_client_factory, request_url.clone()).await?;
+            *phase = "http_catalog";
             let client = ModelsClient::new(transport, api_provider, api_auth)
                 .with_telemetry(Some(request_telemetry));
             let redact = |mut error| {
@@ -289,10 +306,12 @@ impl OpenAiModelsEndpoint {
             return Ok(ModelsEndpointResponse { models, etag, identity });
         }
         let (models, etag) = {
+            *phase = "transport_setup";
             let transport = self
                 .transport_builder
                 .build(http_client_factory, request_url.clone())
                 .await?;
+            *phase = "http_catalog";
             let client = ModelsClient::new(transport, api_provider, api_auth)
                 .with_telemetry(Some(request_telemetry));
             client

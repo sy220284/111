@@ -99,7 +99,7 @@ class CodexConnection internal constructor(private val appContext: Context,
         val epoch = synchronized(ownership) {
             check(!disposed.get()) { "运行核心连接所有者已释放" }
             if (status.value == EngineStatus.Connected) return@withContext
-            check(!AppDataTransfer.state.value.busy) { "本机数据正在备份或恢复" }
+            check(!AppDataTransfer.state.value.busy && !AppDataTransfer.workspaceWriting.value) { "本机数据正在备份、恢复或写入工作区" }
             val token = ownership.begin()
             status.value = EngineStatus.Starting
             prompts.value = emptyList()
@@ -364,7 +364,7 @@ class CodexConnection internal constructor(private val appContext: Context,
             check(if (startupEpoch == null) ownership.acceptsUserRequest() else startupEpoch == token) {
                 "运行核心正在连接或重启，请完成后重试"
             }
-            check(startupEpoch != null || !AppDataTransfer.state.value.busy) { "本机数据正在备份或恢复" }
+            check(startupEpoch != null || (!AppDataTransfer.state.value.busy && !AppDataTransfer.workspaceWriting.value)) { "本机数据正在备份、恢复或写入工作区" }
             val priority = RpcScheduling.priority(method)
             registerRequest(id, priority, userOwned = startupEpoch == null && priority != RpcPriority.Background)
             waiting[id] = deferred
@@ -405,7 +405,7 @@ class CodexConnection internal constructor(private val appContext: Context,
         val id = sequence.getAndIncrement()
         val epoch = synchronized(ownership) {
             check(ownership.acceptsUserRequest()) { "运行核心正在连接或重启" }
-            check(!AppDataTransfer.state.value.busy) { "本机数据正在备份或恢复" }
+            check(!AppDataTransfer.state.value.busy && !AppDataTransfer.workspaceWriting.value) { "本机数据正在备份、恢复或写入工作区" }
             val token = ownership.current() ?: error("Codex 内核尚未连接")
             if (prompt != null) {
                 check(prompt.connectionSession == token && prompts.value.contains(prompt)) {

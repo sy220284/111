@@ -17,35 +17,39 @@ internal fun RemoteWorkspacePage(vm: CodexViewModel, thread: String?, binding: R
     files: Boolean, navigate: (String) -> Unit) {
     val session = vm.bridge.connectedSession.collectAsStateWithLifecycle().value
     val revision = vm.catalogWarmup.accountRevision.collectAsStateWithLifecycle().value
+    val conversationEpoch = vm.timelineEpoch
     val switching by vm.threadSwitching.collectAsStateWithLifecycle()
     val transfer by AppDataTransfer.state.collectAsStateWithLifecycle()
-    var path by remember(thread, binding, session, revision) { mutableStateOf("") }
-    var command by remember(thread, binding, session, revision) { mutableStateOf("") }
-    var error by remember(thread, binding, session, revision) { mutableStateOf<String?>(null) }
-    var delivery by remember(thread, binding, session, revision) { mutableStateOf<RemoteDeliveryRequest?>(null) }
+    var path by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf("") }
+    var command by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf("") }
+    var error by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf<String?>(null) }
+    var delivery by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf<RemoteDeliveryRequest?>(null) }
+    var batchMode by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf(false) }
+    var selected by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf(emptyList<String>()) }
+    var batch by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf<List<RemoteDeliveryRequest>?>(null) }
     val ready = session != null && !switching && !transfer.busy && !transfer.pendingRestore
-    var directories by remember(thread, binding, session, revision) { mutableStateOf(listOf("")) }
-    var directoryOpen by remember(thread, binding, session, revision) { mutableStateOf(false) }
-    var directoryRefresh by remember(thread, binding, session, revision) { mutableIntStateOf(0) }
-    var listing by remember(thread, binding, session, revision) { mutableStateOf<List<RemoteDirectoryEntry>?>(null) }
-    var listingError by remember(thread, binding, session, revision) { mutableStateOf<String?>(null) }
-    var listingBusy by remember(thread, binding, session, revision) { mutableStateOf(false) }
+    var directories by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf(listOf("")) }
+    var directoryOpen by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf(false) }
+    var directoryRefresh by remember(thread, binding, session, revision, conversationEpoch) { mutableIntStateOf(0) }
+    var listing by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf<List<RemoteDirectoryEntry>?>(null) }
+    var listingError by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf<String?>(null) }
+    var listingBusy by remember(thread, binding, session, revision, conversationEpoch) { mutableStateOf(false) }
     val folder = directories.last()
-    LaunchedEffect(directoryOpen, folder, directoryRefresh, ready, thread, binding, session, revision) {
+    LaunchedEffect(directoryOpen, folder, directoryRefresh, ready, thread, binding, session, revision, conversationEpoch) {
         listing = null
         listingError = null
         listingBusy = false
         if (!directoryOpen || !ready || thread == null || session == null) return@LaunchedEffect
         listingBusy = true
         try {
-            listing = RemoteDirectory.read(vm, RemoteDeliveryRequest(thread, binding, folder, session, revision))
+            listing = RemoteDirectory.read(vm, RemoteDeliveryRequest(thread, binding, folder, session, revision, conversationEpoch))
         } catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) { listingError = failure.message ?: "无法读取远端目录" }
         finally { listingBusy = false }
     }
     fun current(): Boolean = vm.activeThread.value == thread &&
         vm.conversationState.value.remote == binding && vm.bridge.connectedSession.value == session &&
-        vm.catalogWarmup.accountRevision.value == revision && !vm.threadSwitching.value &&
+        vm.catalogWarmup.accountRevision.value == revision && vm.timelineEpoch == conversationEpoch && !vm.threadSwitching.value &&
         vm.globalWorkSnapshot().canStartNewTask
     fun prepare(instruction: String) {
         if (!current()) { error = "任务执行设备或会话已变化，请重新打开操作"; return }
@@ -75,6 +79,29 @@ internal fun RemoteWorkspacePage(vm: CodexViewModel, thread: String?, binding: R
                         second = { modifier -> CodexSecondaryButton(onClick = { listing = null; directoryRefresh++ },
                             enabled = ready && !listingBusy, modifier = modifier) { Text("刷新目录") } }
                     )
+                    CodexSecondaryButton(onClick = { batchMode = !batchMode; selected = emptyList() },
+                        enabled = ready && !listingBusy, modifier = Modifier.fillMaxWidth().testTag("remote-batch-mode")) {
+                        Text(if (batchMode) "退出多选" else "批量选择文件")
+                    }
+                    if (batchMode) {
+                        Text("已选择 ${selected.size} 项，最多 ${RemoteBatchPlan.MAX_FILES} 项")
+                        CodexPrimaryButton(onClick = {
+                            try {
+                                check(current()) { "远端会话已变化" }
+                                val targetThread = requireNotNull(thread)
+                                val epoch = requireNotNull(session)
+                                batch = RemoteBatchPlan.paths(binding, selected).map {
+                                    RemoteDeliveryRequest(targetThread, binding, it.relative, epoch, revision, conversationEpoch)
+                                }.also { requests -> check(requests.all { it.owns(vm) }) }
+                                directoryOpen = false
+                                listingError = null
+                            } catch (failure: Exception) {
+                                listingError = failure.message ?: "无法建立批量交付"
+                            }
+                        }, enabled = ready && selected.isNotEmpty(), modifier = Modifier.fillMaxWidth().testTag("remote-batch-download")) {
+                            Text("下载所选文件")
+                        }
+                    }
                     if (!ready) CodexNotice("等待连接或任务切换", NoticeTone.Warning)
                     if (listingBusy) AtlasOperationProgress("正在读取远端目录")
                     listingError?.let { ErrorText(it) }
@@ -87,7 +114,16 @@ internal fun RemoteWorkspacePage(vm: CodexViewModel, thread: String?, binding: R
                                 val relative = entry.relative
                                 if (!current() || relative == null) return@CodexTextAction
                                 if (entry.kind == "directory") { listing = null; directories = directories + relative }
-                                else { path = relative; directoryOpen = false }
+                                else if (batchMode) {
+                                    if (relative in selected) selected = selected - relative
+                                    else try {
+                                        RemoteBatchPlan.paths(binding, selected + relative)
+                                        selected = selected + relative
+                                        listingError = null
+                                    } catch (failure: Exception) {
+                                        listingError = failure.message ?: "无法选择文件"
+                                    }
+                                } else { path = relative; directoryOpen = false }
                             }, enabled = ready && !listingBusy && entry.relative != null,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -98,6 +134,8 @@ internal fun RemoteWorkspacePage(vm: CodexViewModel, thread: String?, binding: R
                                         Text(when {
                                             entry.relative == null -> "链接或不支持的文件名"
                                             entry.kind == "directory" -> "打开目录"
+                                            batchMode && entry.relative in selected -> "已选择 · 点击取消"
+                                            batchMode -> "点击加入批量交付"
                                             else -> "选择文件"
                                         }, style = MaterialTheme.typography.labelSmall, color = Ink.muted)
                                     }
@@ -123,7 +161,7 @@ internal fun RemoteWorkspacePage(vm: CodexViewModel, thread: String?, binding: R
                     val epoch = requireNotNull(session) { "请先连接运行核心" }
                     val target = path
                     RemoteFileDelivery.selection(binding, target)
-                    val request = RemoteDeliveryRequest(targetThread, binding, target, epoch, revision)
+                    val request = RemoteDeliveryRequest(targetThread, binding, target, epoch, revision, conversationEpoch)
                     check(request.owns(vm)) { "核心未确认当前远端会话" }
                     error = null
                     delivery = request
@@ -155,4 +193,7 @@ internal fun RemoteWorkspacePage(vm: CodexViewModel, thread: String?, binding: R
             modifier = Modifier.fillMaxWidth()) { Text("新建手机本机任务") }
     }
     delivery?.let { request -> NativeRemoteDeliveryDialog(vm, request) { delivery = null } }
+    batch?.let { requests -> NativeRemoteBatchDeliveryDialog(vm, requests) {
+        batch = null; selected = emptyList(); batchMode = false
+    } }
 }

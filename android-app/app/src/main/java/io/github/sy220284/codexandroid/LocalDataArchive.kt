@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 
 /** Portable, on-device backup; never accesses a server or contacts a third party. */
 internal object LocalDataArchive {
@@ -388,9 +389,11 @@ internal object AppDataTransfer {
     val state = MutableStateFlow(DataTransferState())
     private val mutationCount = MutableStateFlow(0)
     val localMutations = mutationCount.asStateFlow()
+    private val workspaceWriteState = MutableStateFlow(false)
+    val workspaceWriting = workspaceWriteState.asStateFlow()
 
     @Synchronized private fun tryBeginMutation(): Boolean {
-        if (state.value.busy) return false
+        if (state.value.busy || workspaceWriteState.value) return false
         mutationCount.value += 1
         return true
     }
@@ -401,7 +404,7 @@ internal object AppDataTransfer {
     }
 
     suspend fun <T> withLocalMutation(block: suspend () -> T): T {
-        check(tryBeginMutation()) { "本机数据正在备份或恢复，请完成后再操作" }
+        check(tryBeginMutation()) { "本机数据正在备份、恢复或写入工作区，请完成后再操作" }
         try { return block() }
         finally { endMutation() }
     }
@@ -410,14 +413,50 @@ internal object AppDataTransfer {
         withContext(Dispatchers.IO) { block() }
     }
 
+    @Synchronized private fun tryBeginWorkspaceMutation(): Boolean {
+        if (state.value.busy || state.value.pendingRestore || workspaceWriteState.value || mutationCount.value != 0)
+            return false
+        workspaceWriteState.value = true
+        return true
+    }
+
+    @Synchronized private fun endWorkspaceMutation() {
+        check(workspaceWriteState.value)
+        workspaceWriteState.value = false
+    }
+
+    /** The core's admission monitor covers both the idle check and acquisition.
+     * No app-owned RPC can register between them. Ordinary file writes, backup
+     * and restore cannot overlap this lease. External programs remain outside
+     * this cooperative boundary. */
+    internal suspend fun <T> withWorkspaceMutation(admit: (() -> Unit) -> Boolean,
+        block: suspend () -> T): T {
+        var acquired = false
+        try {
+            check(admit { acquired = tryBeginWorkspaceMutation() } && acquired) {
+                "当前仍有任务或文件操作，请完成后再保存工作区"
+            }
+            return block()
+        } finally {
+            if (acquired) endWorkspaceMutation()
+        }
+    }
+
+    suspend fun <T> mutateWorkspace(vm: CodexViewModel, block: () -> T): T =
+        withWorkspaceMutation(
+            admit = { action -> vm.bridge.runIfIdle({ vm.globalWorkSnapshot().canDisruptCoreOrData }, action) }
+        ) { withContext(Dispatchers.IO) { block() } }
+
     suspend fun persistDrafts(block: suspend () -> Unit) {
-        while (!tryBeginMutation()) state.first { !it.busy }
+        while (!tryBeginMutation()) combine(state, workspaceWriting) { transfer, writing ->
+            !transfer.busy && !writing
+        }.first { it }
         try { block() }
         finally { endMutation() }
     }
 
     @Synchronized private fun beginTransfer(message: String): Boolean {
-        if (state.value.busy || mutationCount.value != 0) return false
+        if (state.value.busy || workspaceWriteState.value || mutationCount.value != 0) return false
         state.value = DataTransferState(busy = true, result = message)
         return true
     }

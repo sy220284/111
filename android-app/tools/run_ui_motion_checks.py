@@ -27,6 +27,25 @@ def environment_snapshot():
             "guest_meminfo": adb("shell", "cat", "/proc/meminfo"),
             "guest_build": adb("shell", "getprop", "ro.build.fingerprint")}
 
+def clear_visibility_evidence():
+    adb("shell", "rm", "-f", *[DEVICE_ROOT + "/ui-motion-failure." + suffix
+                              for suffix in ("txt", "png")])
+
+def capture_visibility_evidence(stem):
+    # Each instrumentation execution uses the same device filenames. Capture
+    # immediately and keep the measurement, isolated run and sampled run apart.
+    captured = []
+    for suffix in ("txt", "png"):
+        local = Path(stem + "." + suffix)
+        local.unlink(missing_ok=True)
+        result = subprocess.run(["adb", "pull", DEVICE_ROOT + "/ui-motion-failure." + suffix,
+                                 str(local)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode == 0 and local.is_file():
+            captured.append(str(local))
+        else:
+            local.unlink(missing_ok=True)
+    return captured
+
 def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -65,6 +84,7 @@ def main():
             if float(adb("shell", "settings", "get", "global", name)) != 1.0:
                 raise RuntimeError("System animations not enabled: " + name)
         adb("shell", "rm", "-f", remote)
+        clear_visibility_evidence()
         package = "io.github.sy220284.codexandroid"
         adb("shell", "am", "force-stop", package)
         # The free runner has no physical GPU. Lavapipe with forced Vulkan
@@ -90,9 +110,11 @@ def main():
             result = execute_instrumentation(["UiMotionPerformanceInstrumentedTest"], "ui-motion.log",
                                              renderer_args)
         finally:
+            measured_visibility = capture_visibility_evidence("ui-motion-failure")
             Path("ui-motion-environment.json").write_text(json.dumps({
                 "before": before, "after": environment_snapshot()
             }, indent=2), encoding="utf-8")
+        result["visibility_evidence"] = measured_visibility
         Path("ui-motion-diagnosis.json").write_text(json.dumps(result, indent=2))
         pulled_measurement = subprocess.run(["adb", "pull", remote, str(local)], check=False)
         if pulled_measurement.returncode != 0 and result["status"] == "passed":
@@ -128,12 +150,17 @@ def main():
                 transcript_remote = DEVICE_ROOT + "/ui-motion-transcript.json"
                 adb("shell", "rm", "-f", transcript_remote)
                 transcript_before = environment_snapshot()
-                isolated = execute_instrumentation(["UiMotionPerformanceInstrumentedTest"],
-                    "ui-motion-failure.transcript.log", {**renderer_args, "transcriptOnly": "true"}, timeout=90)
+                clear_visibility_evidence()
+                try:
+                    isolated = execute_instrumentation(["UiMotionPerformanceInstrumentedTest"],
+                        "ui-motion-failure.transcript.log", {**renderer_args, "transcriptOnly": "true"}, timeout=90)
+                finally:
+                    isolated_visibility = capture_visibility_evidence("ui-motion-failure.transcript")
                 transcript_local = Path("ui-motion-failure.transcript.json")
                 transcript_local.unlink(missing_ok=True)
                 pulled_transcript = subprocess.run(["adb", "pull", transcript_remote, str(transcript_local)], check=False)
                 result["isolated_transcript"] = {"diagnosis": isolated,
+                    "visibility_evidence": isolated_visibility,
                     "before": transcript_before, "after": environment_snapshot(),
                     "measurement": json.loads(transcript_local.read_text()) if pulled_transcript.returncode == 0 else None}
                 Path("ui-motion-diagnosis.json").write_text(json.dumps(result, indent=2))
@@ -141,8 +168,13 @@ def main():
             # Preserve the original failure and frames. A separate sampled
             # diagnostic execution identifies actual CPU stacks; it never
             # supplies acceptance evidence or replaces the failed measurement.
-            profile = execute_instrumentation(["UiMotionPerformanceInstrumentedTest"],
-                "ui-motion-failure.profile.log", {**renderer_args, "methodTrace": "true"}, timeout=180)
+            clear_visibility_evidence()
+            try:
+                profile = execute_instrumentation(["UiMotionPerformanceInstrumentedTest"],
+                    "ui-motion-failure.profile.log", {**renderer_args, "methodTrace": "true"}, timeout=180)
+            finally:
+                sampled_visibility = capture_visibility_evidence("ui-motion-failure.profile")
+            result["sampled_visibility_evidence"] = sampled_visibility
             result["measurement_available"] = data is not None
             result["sampled_diagnostic"] = profile
             Path("ui-motion-diagnosis.json").write_text(json.dumps(result, indent=2))
@@ -155,9 +187,6 @@ def main():
                 print("Sampled method trace unavailable; original performance failure retained")
             raise RuntimeError("Actual motion test did not pass")
     finally:
-        for suffix in ("txt", "png"):
-            subprocess.run(["adb", "pull", DEVICE_ROOT + "/ui-motion-failure." + suffix,
-                            "ui-motion-failure." + suffix], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         adb("shell", "am", "force-stop", "io.github.sy220284.codexandroid")
         if not args.physical_device:
             adb("shell", "setprop " + renderer_property + " " + shlex.quote(original_renderer))

@@ -4,20 +4,66 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TimelinePresentationEngineTest {
+    @Test fun pristineNewConversationIsDisplayableButAnonymousContentIsRejected() = kotlinx.coroutines.runBlocking {
+        val owner = TimelinePresentationOwner()
+        val identity = TimelinePresentationIdentity(account = 4, session = 7, thread = null, epoch = 1)
+        val pristine = ActiveConversationContext("/workspace")
+        val empty = owner.prepare(identity, pristine, false)
+        assertTrue(empty.rows.isEmpty())
+        assertSame(empty, owner.prepared(identity, pristine, false))
+
+        val anonymousContent = pristine.copy(timeline = IndexedTimeline.from(listOf(
+            TimelineItem("foreign", "agentMessage", "不得显示"))))
+        assertNull(owner.prepared(identity, anonymousContent, false))
+        assertTrue(runCatching { owner.prepare(identity, anonymousContent, false) }.isFailure)
+    }
+
+    @Test fun ownedContentRemainsReadableOfflineButCannotCrossAccountOrNewCore() {
+        val frame = ActiveConversationContext("/work", threadId = "t",
+            timeline = listOf(TimelineItem("reply", "agentMessage", "已收到")),
+            source = ConversationSourceIdentity(7, 4))
+        assertTrue(frame.displayOwnedBy(7, 4))
+        assertTrue(frame.displayOwnedBy(null, 4))
+        assertFalse(frame.displayOwnedBy(8, 4))
+        assertFalse(frame.displayOwnedBy(null, 5))
+        assertFalse(frame.copy(source = null).displayOwnedBy(null, 4))
+        assertTrue(ActiveConversationContext("/work", source = ConversationSourceIdentity(7, 4))
+            .displayOwnedBy(8, 5))
+    }
+
     @Test fun pageReentryReusesCompletedProjectionAndIdentityChangeInvalidates() = kotlinx.coroutines.runBlocking {
         val owner = TimelinePresentationOwner()
         val frame = ActiveConversationContext("/workspace", threadId = "thread",
+            source = ConversationSourceIdentity(2, 1),
             timeline = IndexedTimeline.from(listOf(TimelineItem("a", "agentMessage", "内容", "completed", turnId = "turn"))))
         val id = TimelinePresentationIdentity(1, 2, "thread", 3)
+        assertNull(owner.prepared(id, frame, false))
         val first = owner.prepare(id, frame, false)
+        assertSame(first, owner.prepared(id, frame, false))
         val again = owner.prepare(id, frame, false)
-        assertSame(first.active, again.active)
-        assertSame(first.history, again.history)
+        assertSame(first, again)
+        assertNull(owner.prepared(id, frame, true))
+        assertNull(owner.prepared(id.copy(account = 2), frame, false))
+        assertNull(owner.prepared(id.copy(session = 4), frame, false))
+        assertNull(owner.prepared(id.copy(epoch = 5), frame, false))
+        assertNull(owner.prepared(id.copy(thread = "other"), frame, false))
+        assertNull(owner.prepared(id, frame.copy(source = ConversationSourceIdentity(2, 9)), false))
+        assertNull(owner.prepared(id, frame.copy(source = ConversationSourceIdentity(8, 1)), false))
+        val revised = frame.copy(timeline = IndexedTimeline.from(listOf(
+            TimelineItem("a", "agentMessage", "离开页面后的新内容", "completed", turnId = "turn"))))
+        assertNull(owner.prepared(id, revised, false))
+        val next = owner.prepare(id, revised, false)
+        assertSame(next, owner.prepared(id, revised, false))
+        assertNull(owner.prepared(id, frame, false))
+        assertEquals("离开页面后的新内容", next.tail!!.text)
         owner.invalidate()
+        assertNull(owner.prepared(id, revised, false))
         val fresh = owner.prepare(id, frame, false)
         assertNotSame(first.active, fresh.active)
-        val other = owner.prepare(id.copy(account = 2), frame, false)
+        val other = owner.prepare(id.copy(account = 2),
+            frame.copy(source = ConversationSourceIdentity(2, 2)), false)
         assertNotSame(fresh.active, other.active)
+        assertNull(owner.prepared(id, frame, false))
     }
 
     @Test fun metadataOnlyUpdatesRetainBothPreparedPartitions() {

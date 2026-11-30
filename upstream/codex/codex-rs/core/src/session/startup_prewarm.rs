@@ -271,7 +271,7 @@ impl Session {
         .or_current();
         let startup_prewarm = tokio::spawn(
             async move {
-                let result = schedule_startup_prewarm_inner(startup_prewarm_session, input).await;
+                let result = Box::pin(schedule_startup_prewarm_inner(startup_prewarm_session, input)).await;
                 let status = if result.is_ok() { "ready" } else { "failed" };
                 session_telemetry.record_startup_phase(
                     "startup_prewarm_total",

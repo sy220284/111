@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -60,6 +61,11 @@ class UiNavigationInstrumentedTest {
             vm.running.value = false
             vm.threadSwitching.value = false
             vm.timeline.value = emptyList()
+            // Synthetic UI fixture has an explicit source even when the emulator
+            // core is offline. Production stamps only from admitted requests.
+            vm.conversationState.value = vm.conversationState.value.copy(
+                source = ConversationSourceIdentity(vm.bridge.connectedSession.value ?: Long.MIN_VALUE,
+                    vm.catalogWarmup.accountRevision.value))
             vm.bridge.prompts.value = emptyList()
             vm.composerDrafts.value = emptyMap()
             vm.errors.value = emptyMap()
@@ -515,17 +521,44 @@ class UiNavigationInstrumentedTest {
     }
 
     @Test fun repeatedDrawerNavigationReturnsToChatAndDisposesClosedSurface() {
-        repeat(4) {
-            rule.onNodeWithContentDescription("打开侧边导航").performClick()
-            rule.onNodeWithTag("sidebar-thread-list").assertExists()
-            rule.onNodeWithTag("nav-settings").performClick()
-            rule.onNodeWithTag("work-route-settings").assertIsDisplayed()
-            rule.onNodeWithTag("settings-engine-overview").assertExists()
-            rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
-            pressSystemBack()
-            rule.onNodeWithTag("work-route-chat").assertIsDisplayed()
-            rule.onNodeWithTag("conversation-composer").assertIsDisplayed()
-            rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
+        val vm = (rule.activity.application as CodexApplication).session
+        val oldMotion = UiPreferences.reducedMotion.value
+        val oldDirectory = vm.data.value["sidebarThreads"]
+        fun directory(revision: Int): JSONObject = JSONObject().put("data", JSONArray().apply {
+            repeat(100) { i -> put(JSONObject().put("id", "layout-regression-$i")
+                .put("name", "布局回归 $i").put("updatedAt", 1000 - i + revision)) }
+        })
+        try {
+            rule.runOnUiThread { UiPreferences.setReducedMotion(false) }
+            repeat(6) { round ->
+                rule.runOnUiThread { vm.data.value = vm.data.value + ("sidebarThreads" to directory(round)) }
+                rule.onNodeWithContentDescription("打开侧边导航").performClick()
+                val list = rule.onNodeWithTag("sidebar-thread-list")
+                list.assertIsDisplayed()
+                rule.waitUntil(10_000L) {
+                    rule.onAllNodes(hasTestTag("sidebar-thread-list")).fetchSemanticsNodes().singleOrNull()
+                        ?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange)
+                        ?.maxValue?.invoke()?.let { it > 0f } == true
+                }
+                // Exercise real populated lazy-list scrolling and directory
+                // replacement before removing the mounted layout.
+                list.performTouchInput { swipeUp(durationMillis = 150) }
+                rule.runOnUiThread { vm.data.value = vm.data.value + ("sidebarThreads" to directory(round + 10)) }
+                rule.onNodeWithTag("nav-settings").performClick()
+                rule.onNodeWithTag("work-route-settings").assertIsDisplayed()
+                rule.onNodeWithTag("settings-engine-overview").assertExists()
+                rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
+                pressSystemBack()
+                rule.onNodeWithTag("work-route-chat").assertIsDisplayed()
+                rule.onNodeWithTag("conversation-composer").assertIsDisplayed()
+                rule.onNodeWithTag("sidebar-thread-list", useUnmergedTree = true).assertDoesNotExist()
+            }
+        } finally {
+            rule.runOnUiThread {
+                UiPreferences.setReducedMotion(oldMotion)
+                vm.data.value = if (oldDirectory == null) vm.data.value - "sidebarThreads"
+                    else vm.data.value + ("sidebarThreads" to oldDirectory)
+            }
         }
     }
 
@@ -1403,6 +1436,43 @@ class UiNavigationInstrumentedTest {
             rule.waitForIdle()
             fragment.assertIsDisplayed()
             assertTrue("回合结束改变了片段阅读位置", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
+
+            // PR #150 unified independent commentary with formal reply pages.
+            // Exercise its actual lazy viewport, not only the parser's page count.
+            val progressText = (0 until 80).joinToString("") { "过程阅读位置 $it\n\n" }
+            val progress = TimelineEventReducer.reduce("item/started", JSONObject().put("turnId", "commentary-turn")
+                .put("item", JSONObject().put("id", "commentary-live").put("type", "agentMessage")
+                    .put("text", progressText).put("phase", "commentary")), emptyList()).single()
+            rule.runOnUiThread {
+                vm.activeTurn.value = "commentary-turn"
+                vm.running.value = true
+                vm.timeline.value = listOf(progress)
+            }
+            waitForPresentedTail("过程阅读位置 79\n\n")
+            viewport.performScrollToNode(hasText("过程阅读位置 40"))
+            viewport.performTouchInput { swipeDown(startY = centerY, endY = centerY + 100f, durationMillis = 500) }
+            rule.waitForIdle()
+            val processBounds = viewport.fetchSemanticsNode().boundsInRoot
+            val processLabel = (0 until 79).map { "过程阅读位置 $it" }.first { label ->
+                val node = rule.onNodeWithText(label)
+                node.isDisplayed() && node.fetchSemanticsNode().boundsInRoot.top >= processBounds.top + 1f
+            }
+            val processAnchor = rule.onNodeWithText(processLabel)
+            val processTop = processAnchor.fetchSemanticsNode().boundsInRoot.top
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            repeat(12) { n ->
+                rule.runOnUiThread {
+                    vm.timeline.value = TimelineEventReducer.reduce("item/agentMessage/delta", JSONObject()
+                        .put("turnId", "commentary-turn").put("itemId", "commentary-live")
+                        .put("delta", "过程增量内容 $n\n\n"), vm.timeline.value)
+                }
+                waitForPresentedTail("过程增量内容 $n\n\n")
+                processAnchor.assertIsDisplayed()
+                assertTrue("长过程回复追加改变了阅读锚点",
+                    kotlin.math.abs(processAnchor.fetchSemanticsNode().boundsInRoot.top - processTop) <= 2f)
+            }
+            rule.onNodeWithTag("timeline-return-latest").performClick()
+            rule.waitUntil(10_000L) { rule.onNodeWithText("过程增量内容 11").isDisplayed() }
         } finally {
             rule.runOnUiThread { vm.timeline.value = emptyList(); vm.running.value = false; vm.activeTurn.value = null }
         }

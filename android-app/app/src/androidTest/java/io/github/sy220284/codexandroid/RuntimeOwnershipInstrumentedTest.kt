@@ -370,7 +370,7 @@ class RuntimeOwnershipInstrumentedTest {
                             putParcelable("outputFd", output)
                         }
                         requireNotNull(remote.get()).send(request)
-                        assertTrue("隔离能力测试未返回", received.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                        assertTrue("隔离能力测试未返回", received.await(30, java.util.concurrent.TimeUnit.SECONDS))
                     }
                 }
                 val evidence = requireNotNull(result.get())
@@ -408,6 +408,16 @@ class RuntimeOwnershipInstrumentedTest {
                 // FD/exec availability is recorded as feasibility evidence, not an assertion that
                 // the existing terminal is already isolated.
                 assertTrue(evidence.containsKey("descriptor") && evidence.containsKey("shell"))
+                for (key in listOf("coreExec", "executorExec")) {
+                    val observed = requireNotNull(evidence.getString(key))
+                    assertTrue("$key 必须记录真实执行回执", observed.startsWith("exit=") ||
+                        observed.startsWith("unavailable:") || observed == "timeout")
+                }
+                assertTrue(evidence.containsKey("ptyOpen"))
+                if (!evidence.getBoolean("ptyOpen"))
+                    assertTrue("必须记录 PTY 拒绝原因", evidence.getString("ptyOpenReason")?.isNotBlank() == true)
+                android.util.Log.i("CodexIsolationProbe",
+                    "packagedCore=${evidence.getString("coreExec")} packagedExecutor=${evidence.getString("executorExec")} ptyOpen=${evidence.getBoolean("ptyOpen")} ptyReason=${evidence.getString("ptyOpenReason")}")
             }
         } finally {
             if (bound) app.unbindService(connection)

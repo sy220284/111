@@ -2,17 +2,21 @@ package io.github.sy220284.codexandroid
 
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,17 +57,24 @@ internal class AndroidDynamicToolHost(
         // The application scope owns this host so background work survives Activity recreation.
         hostScope.launch(Dispatchers.IO) {
             try {
-                val response = try {
-                    val executor = AndroidDynamicToolExecutor(vm.bridge.events) { method, params, epoch, timeout ->
-                        check(epoch == owner.epoch) { "动态工具请求连接已变化" }
-                        owner.request(vm, method, params, timeout)
+                val response = runWhileDynamicToolPromptActive(prompt, vm.bridge.prompts) {
+                    try {
+                        val executor = AndroidDynamicToolExecutor(vm.bridge.events, vm.remoteBindings.targets,
+                            permit = {
+                                owner.requireCurrent(vm)
+                                check(prompt in vm.bridge.prompts.value) { "动态工具请求已撤销" }
+                            }) { method, params, epoch, timeout ->
+                            check(epoch == owner.epoch) { "动态工具请求连接已变化" }
+                            owner.request(vm, method, params, timeout,
+                                additionalPermit = { prompt in vm.bridge.prompts.value })
+                        }
+                        executor.execute(prompt)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        AndroidDynamicToolContract.failure(failure.message ?: "Android 宿主工具执行失败")
                     }
-                    executor.execute(prompt)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    AndroidDynamicToolContract.failure(failure.message ?: "Android 宿主工具执行失败")
-                }
+                } ?: return@launch
                 owner.requireCurrent(vm)
                 vm.bridge.answer(prompt, response, sendPermit = { owner.current(vm) })
             } catch (cancelled: CancellationException) {
@@ -76,8 +87,32 @@ internal class AndroidDynamicToolHost(
 
 }
 
+/** The native core resolves a cancelled host request by removing it from the
+ * authoritative prompt list. Cancel the Android operation at that same point
+ * so no later RPC in a multi-step dynamic tool can be submitted. */
+internal suspend fun <T> runWhileDynamicToolPromptActive(prompt: ServerPrompt,
+    prompts: StateFlow<List<ServerPrompt>>, execute: suspend () -> T): T? = coroutineScope {
+    if (prompt !in prompts.value) return@coroutineScope null
+    val operation = async(start = CoroutineStart.UNDISPATCHED) { execute() }
+    val resolved = async(start = CoroutineStart.UNDISPATCHED) {
+        prompts.first { prompt !in it }
+    }
+    select {
+        operation.onAwait { result ->
+            resolved.cancel()
+            result
+        }
+        resolved.onAwait {
+            operation.cancelAndJoin()
+            null
+        }
+    }
+}
+
 internal class AndroidDynamicToolExecutor(
     private val events: Flow<JSONObject> = emptyFlow(),
+    private val targets: ThreadExecutionTargets = ThreadExecutionTargets.localOnly(),
+    private val permit: () -> Unit = {},
     private val request: suspend (String, JSONObject, Long, Long?) -> JSONObject
 ) {
     private companion object { const val MAX_DELEGATED_INPUT_BYTES = 1_256 }
@@ -112,8 +147,13 @@ internal class AndroidDynamicToolExecutor(
     }
 
     private suspend fun rpc(epoch: Long, method: String, params: JSONObject,
-        timeoutMillis: Long? = 45_000L): JSONObject =
-        request(method, params, epoch, timeoutMillis)
+        timeoutMillis: Long? = 45_000L): JSONObject {
+        permit()
+        return request(method, params, epoch, timeoutMillis).also { permit() }
+    }
+
+    private fun executionRequest(epoch: Long): suspend (String, JSONObject) -> JSONObject =
+        { method, params -> rpc(epoch, method, params, 120_000L) }
 
     private suspend fun listThreads(epoch: Long, args: JSONObject, archived: Boolean): JSONObject {
         validateKeys(args, setOf("limit", "cursor"))
@@ -208,14 +248,21 @@ internal class AndroidDynamicToolExecutor(
         require(modelOverride == null || modelOverride.length <= 200) { "模型 ID 最多 200 个字符" }
         val source = readThreadMeta(epoch, parentThreadId)
         require(!source.optBoolean("ephemeral")) { "临时会话不能创建持久子会话" }
+        val binding = targets.resolve(source)
+        val execution = executionRequest(epoch)
+        targets.ready(epoch, binding, execution)
         val resumed = rpc(epoch, "thread/resume", JSONObject()
             .put("threadId", parentThreadId)
             .put("excludeTurns", source.optString("historyMode") == "paginated"), 120_000L)
+        targets.verify(resumed.getJSONObject("thread"), binding)
+        targets.confirm(parentThreadId, binding, statusType(source.opt("status")) == "active", execution)
         val settings = inheritedSettings(resumed, source, modelOverride)
-        val started = rpc(epoch, "thread/start", settings.threadStart, 120_000L)
+        val start = binding?.apply(settings.threadStart) ?: settings.threadStart
+        val started = rpc(epoch, "thread/start", start, 120_000L)
         val child = started.optJSONObject("thread")
             ?: throw IllegalStateException("核心未返回新会话")
         val childId = requiredString(child, "id")
+        targets.created(child, binding, execution, permit)
         var titleWarning: String? = null
         requestedTitle?.let { title ->
             try {
@@ -227,6 +274,7 @@ internal class AndroidDynamicToolExecutor(
             }
         }
         val turn = toolOutputTurn(childId, "create_thread", delegated)
+        binding?.apply(turn)
         settings.sandboxPolicy?.let { turn.put("sandboxPolicy", it) }
         val turnResponse = try {
             rpc(epoch, "turn/start", turn, 120_000L)
@@ -252,10 +300,16 @@ internal class AndroidDynamicToolExecutor(
         val delegated = delegatedPrompt(callingThread, prompt)
         val target = readThreadMeta(epoch, targetId)
         require(!target.optBoolean("ephemeral")) { "临时会话不能接收后台任务" }
-        rpc(epoch, "thread/resume", JSONObject()
+        val binding = targets.resolve(target)
+        val execution = executionRequest(epoch)
+        targets.ready(epoch, binding, execution)
+        val resumed = rpc(epoch, "thread/resume", JSONObject()
             .put("threadId", targetId)
             .put("excludeTurns", target.optString("historyMode") == "paginated"), 120_000L)
+        targets.verify(resumed.getJSONObject("thread"), binding)
+        targets.confirm(targetId, binding, statusType(target.opt("status")) == "active", execution)
         val turn = toolOutputTurn(targetId, "send_message_to_thread", delegated)
+        binding?.apply(turn)
         modelOverride?.let { turn.put("model", it) }
         val response = try {
             rpc(epoch, "turn/start", turn, 120_000L)
@@ -276,6 +330,10 @@ internal class AndroidDynamicToolExecutor(
         val sourceId = optionalString(args, "threadId") ?: callingThread
         val source = readThreadMeta(epoch, sourceId)
         require(!source.optBoolean("ephemeral")) { "临时会话不能创建持久分支" }
+        val binding = targets.resolve(source)
+        val execution = executionRequest(epoch)
+        targets.ready(epoch, binding, execution)
+        targets.confirm(sourceId, binding, statusType(source.opt("status")) == "active", execution)
         val params = JSONObject().put("threadId", sourceId)
             .put("excludeTurns", source.optString("historyMode") == "paginated")
         val beforeTurnId = if (sourceId == callingThread) {
@@ -291,6 +349,7 @@ internal class AndroidDynamicToolExecutor(
         val response = rpc(epoch, "thread/fork", params, 120_000L)
         val thread = response.optJSONObject("thread")
             ?: throw IllegalStateException("核心未返回分支会话")
+        targets.created(thread, binding, execution, permit)
         return JSONObject().put("threadId", requiredString(thread, "id"))
             .put("forkedFromThreadId", sourceId)
     }

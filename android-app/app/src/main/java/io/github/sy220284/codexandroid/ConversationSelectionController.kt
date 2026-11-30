@@ -18,7 +18,8 @@ internal fun CodexViewModel.selectConversation(id: String, forceReload: Boolean,
         errors.value = errors.value + ("conversation" to "正在建立新会话，请在会话创建后切换")
         return
     }
-    if (!forceReload && id.isNotBlank() && id == activeThread.value) {
+    if (!forceReload && id.isNotBlank() && id == activeThread.value &&
+        conversationState.value.displayOwnedBy(bridge.connectedSession.value, catalogWarmup.accountRevision.value)) {
         sessions.markRead(id, false)
         onOpened?.invoke()
         return
@@ -70,7 +71,8 @@ internal fun CodexViewModel.selectConversation(id: String, forceReload: Boolean,
                 history.getJSONObject("thread").optString("projectId").takeIf { it.isNotBlank() },
                 id, execution?.turnId, execution != null,
                 IndexedTimeline.from(liveTimelines.restore(id, newest)), ThreadDiffHistory.latest(turns),
-                ComposerProviderScope.provider(history.getJSONObject("thread").optString("modelProvider")), remote)
+                ComposerProviderScope.provider(history.getJSONObject("thread").optString("modelProvider")), remote,
+                ConversationSourceIdentity(owner.epoch, owner.account))
             answerVersions.select(id); sessions.markRead(id, false, history.optJSONObject("readState"))
             onOpened?.invoke()
         } catch (failure: Exception) {

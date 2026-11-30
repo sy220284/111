@@ -15,15 +15,18 @@ internal class CatalogWarmupController(
 ) {
     private val accountRevisionState = MutableStateFlow(0L)
     val accountRevision = accountRevisionState.asStateFlow()
+    private var warmup: kotlinx.coroutines.Job? = null
 
     fun connected() {
         // After reconnect, cached listings from the old core session are stale.
         invalidateModels()
         vm.data.value = vm.data.value - "providers" - "skills"
-        scope.launch {
+        warmup?.cancel()
+        val owner = vm.captureTaskOwner() ?: return
+        warmup = scope.launch {
             // Let account and thread restoration take priority over catalog I/O.
             delay(650)
-            if (vm.bridge.status.value != EngineStatus.Connected) return@launch
+            if (!owner.current(vm) || vm.bridge.status.value != EngineStatus.Connected) return@launch
             ensure("models", "model/list")
             ensure("providers", "modelProvider/list")
             ensure("skills", "skills/list",
@@ -88,7 +91,9 @@ internal class CatalogWarmupController(
     }
 
     fun accountChanged() {
+        warmup?.cancel()
         accountRevisionState.value += 1
+        vm.retireAccountConversation()
         vm.timelinePresentation.invalidate()
         vm.threadOrganization.invalidate()
         vm.invalidateAccountReceipts()
@@ -105,6 +110,7 @@ internal class CatalogWarmupController(
     }
 
     fun providerChanged() {
+        warmup?.cancel()
         invalidateModels()
         invalidate(setOf("providers"))
         vm.refresh("providers", "modelProvider/list")

@@ -18,10 +18,8 @@ internal class WorkspaceTaskOperations(
     private val threadSwitching get() = vm.threadSwitching
     private val terminalSession get() = vm.terminalSession
     private val planApprovalBusy get() = vm.planApprovalBusy
-    private val selectedMode get() = vm.selectedMode
     private val running get() = vm.running
     private val errors get() = vm.errors
-    private val bridge get() = vm.bridge
     private fun sendPrompt(prompt: String) = vm.sendPrompt(prompt)
 
     /** Resume by the official cwd override; require the server to confirm the real path. */
@@ -37,18 +35,21 @@ internal class WorkspaceTaskOperations(
         val selected = WorkspaceSelectionContract.validate(workspaceRoot,
             File(WorkspaceStorage.remap(vm.getApplication(), oldCwd)))
         relocateProject(projectId, owner)
-        val params = org.json.JSONObject().put("threadId", id).put("cwd", selected.absolutePath).put("excludeTurns", true)
         val isolated = AnswerWorkspaceStore.isolated(workspaceRoot, selected.absolutePath)
-        if (isolated) {
-            params.put("runtimeWorkspaceRoots", org.json.JSONArray().put(selected.absolutePath))
-            // Loaded running sessions reject permission overrides. Resume the
-            // established profile and verify it rather than attempting to change it.
-            if (id !in vm.threadExecutions.value) {
-                val config = owner.request(vm, "config/read", org.json.JSONObject().put("cwd", selected.absolutePath))
-                ComposerPermissionPolicy.apply(params, AnswerWorkspaceStore.permission(workspaceRoot, selected.absolutePath, ComposerPermissionPolicy.selected(config)))
-            }
+        // Loaded idle threads also retain a native runtime. The UI's execution
+        // map only describes active turns and cannot authorize configuration changes.
+        val loaded = ThreadResumeAdmission.isLoaded(id) { cursor ->
+            owner.request(vm, "thread/loaded/list", org.json.JSONObject().apply {
+                cursor?.let { put("cursor", it) }
+            })
         }
-        val resumed = if (id in vm.threadExecutions.value) owner.request(vm, "thread/resume", params)
+        owner.requireCurrent(vm)
+        val params = ThreadResumeAdmission.params(id, selected.absolutePath, isolated, loaded)
+        if (isolated && !loaded) {
+            val config = owner.request(vm, "config/read", org.json.JSONObject().put("cwd", selected.absolutePath))
+            ComposerPermissionPolicy.apply(params, AnswerWorkspaceStore.permission(workspaceRoot, selected.absolutePath, ComposerPermissionPolicy.selected(config)))
+        }
+        val resumed = if (loaded) owner.request(vm, "thread/resume", params)
             else vm.modelPreviews.request("thread/resume", params, expectedSession = expectedSession, sendPermit = permit)
         owner.requireCurrent(vm)
         if (isolated) AnswerWorkspaceStore.verifyRuntime(resumed, selected.absolutePath)
@@ -106,7 +107,8 @@ internal class WorkspaceTaskOperations(
     /** User-approved plan is prepared by the server before starting execution. */
     fun approvePlan(markdown: String) {
         val threadId = activeThread.value
-        if (planApprovalBusy.value || running.value || threadId.isNullOrBlank()) {
+        val operation = vm.captureTaskOperation()
+        if (planApprovalBusy.value || running.value || threadId.isNullOrBlank() || operation == null) {
             errors.value = errors.value + ("planApproval" to "当前任务状态无法批准方案")
             return
         }
@@ -114,13 +116,15 @@ internal class WorkspaceTaskOperations(
         errors.value = errors.value - "planApproval"
         scope.launch {
             try {
-                val prepared = bridge.request("thread/prepareApprovedPlan",
+                val prepared = operation.request(vm, "thread/prepareApprovedPlan",
                     PlanExecutionContract.prepare(threadId, markdown))
-                check(activeThread.value == threadId && !running.value) {
+                operation.requireCurrent(vm)
+                check(!running.value) {
                     "等待方案确认期间会话状态已变化，请重新核对后批准"
                 }
                 val prompt = PlanExecutionContract.prompt(prepared)
                 vm.chooseComposerMode("default")
+                operation.requireCurrent(vm)
                 sendPrompt(prompt)
             } catch (failure: Exception) {
                 errors.value = errors.value + ("planApproval" to

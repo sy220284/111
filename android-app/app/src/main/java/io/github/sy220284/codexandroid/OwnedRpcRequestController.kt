@@ -122,9 +122,12 @@ internal class OwnedRpcRequestController(private val vm: CodexViewModel, private
         errors.value = errors.value - key
         loading.value = loading.value + key
         viewModelScope.launch {
+            val started = android.os.SystemClock.elapsedRealtime()
+            var outcome = "cancelled"
             try {
                 val response = dispatchOwnedRequest(method, params, requireNotNull(requestEpoch) { "运行核心尚未连接" },
                     sendPermit = { catalogWarmup.accountRevision.value == accountOwner })
+                outcome = if (ownsReceipt()) "received" else "retired"
                 // Identity-changing commands may emit account/updated before their response.
                 // Re-read the new authority instead of publishing an old-identity payload.
                 if (userAction && ownsConnection() && !ownsReceipt() &&
@@ -160,6 +163,7 @@ internal class OwnedRpcRequestController(private val vm: CodexViewModel, private
                 }
             } catch (failure: Exception) {
                 if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+                outcome = if (failure is TimeoutCancellationException) "timeout" else failure.javaClass.simpleName
                 if (ownsReceipt()) {
                     val reason = failure.message ?: "请求失败"
                     errors.value = errors.value + (key to reason)
@@ -170,6 +174,10 @@ internal class OwnedRpcRequestController(private val vm: CodexViewModel, private
                         ActionFeedbackCopy.failure(method, reason))
                 }
             } finally {
+                if (method in setOf("model/list", "modelProvider/list", "thread/read", "thread/resume")) {
+                    android.util.Log.d("CodexRequestTiming", "method=$method outcome=$outcome " +
+                        "elapsedMs=${android.os.SystemClock.elapsedRealtime() - started}")
+                }
                 if (catalogReads[key]?.ticket === ticket) catalogReads.remove(key)
                 if (latestRequests.complete(key, ticket)) {
                     pendingMutations.remove(key)

@@ -32,31 +32,33 @@ internal data class GlobalWorkSnapshot(
     val screenShareActive: Boolean = false,
     val mediaAnalysisActive: Boolean = false,
     val liveScreenAnalysisActive: Boolean = false,
-    val pendingHostOperations: Int = 0
+    val pendingHostOperations: Int = 0,
+    val workspaceWriteBusy: Boolean = false
 ) {
     val hasActiveWork: Boolean
         get() = visibleTurnRunning || executingThreads > 0 ||
             creatingThread || terminalRunning || pendingApprovals > 0 || pendingHostOperations > 0 ||
-            inFlightRequests > 0 || localMutations > 0 || loginBusy || planApprovalBusy ||
+            inFlightRequests > 0 || localMutations > 0 || workspaceWriteBusy || loginBusy || planApprovalBusy ||
             switchingThread || terminalStarting || securitySaveBusy || coreStarting || restarting || realtimeVoiceActive || screenShareActive || mediaAnalysisActive || liveScreenAnalysisActive
 
     /** Foreground protection tracks deliberate work, not passive catalog polling. */
     val requiresForegroundProtection: Boolean
         get() = visibleTurnRunning || executingThreads > 0 || creatingThread || terminalRunning ||
             terminalStarting || pendingApprovals > 0 || pendingHostOperations > 0 || realtimeVoiceActive || loginBusy ||
-            planApprovalBusy || securitySaveBusy || switchingThread || inFlightUserRequests > 0 || localMutations > 0 || dataTransferBusy || mediaAnalysisActive || liveScreenAnalysisActive
+            planApprovalBusy || securitySaveBusy || switchingThread || inFlightUserRequests > 0 || localMutations > 0 || workspaceWriteBusy || dataTransferBusy || mediaAnalysisActive || liveScreenAnalysisActive
 
     val canDisruptCoreOrData: Boolean
         get() = !hasActiveWork && !dataTransferBusy && !pendingRestore
 
     val canStartNewTask: Boolean
-        get() = !dataTransferBusy && !pendingRestore
+        get() = !dataTransferBusy && !pendingRestore && !workspaceWriteBusy
 
     val blockReason: String
         get() = when {
             pendingRestore -> "备份已验证，完成或取消恢复后即可继续操作"
             pendingHostOperations > 0 -> "核心正在等待安卓宿主工具执行，请完成后再备份、恢复或重启"
             dataTransferBusy -> "本机数据正在备份或恢复，请完成后再操作"
+            workspaceWriteBusy -> "工作区文件正在提交，请完成后再启动任务或维护操作"
             localMutations > 0 -> "本机文件或草稿正在保存，请完成后再备份、恢复或重启"
             inFlightRequests > 0 || loginBusy || planApprovalBusy ||
                 switchingThread || terminalStarting || securitySaveBusy || coreStarting || restarting ->
@@ -92,7 +94,8 @@ internal fun CodexViewModel.globalWorkSnapshot(): GlobalWorkSnapshot = GlobalWor
     screenShareActive = screenShareSession.state.value.token != null,
     mediaAnalysisActive = composerContent.mediaAnalysis.state.value.busy,
     liveScreenAnalysisActive = composerContent.liveScreenAnalysis.state.value.running,
-    pendingHostOperations = bridge.prompts.value.count { it.method == "item/tool/call" }
+    pendingHostOperations = bridge.prompts.value.count { it.method == "item/tool/call" },
+    workspaceWriteBusy = AppDataTransfer.workspaceWriting.value
 )
 
 
@@ -100,7 +103,7 @@ internal fun CodexViewModel.globalWorkSnapshot(): GlobalWorkSnapshot = GlobalWor
 internal fun CodexViewModel.globalWorkChanges(): Flow<GlobalWorkSnapshot> {
     val sources: Array<Flow<Any?>> = arrayOf(
         running, threadExecutions, firstThreadStarting, terminalSession, bridge.prompts,
-        AppDataTransfer.state, AppDataTransfer.localMutations, loading, bridge.activeRpcRequests, bridge.writing, bridge.userRpcRequests,
+        AppDataTransfer.state, AppDataTransfer.localMutations, AppDataTransfer.workspaceWriting, loading, bridge.activeRpcRequests, bridge.writing, bridge.userRpcRequests,
         accountLogin.state, planApprovalBusy, threadSwitching, terminalStarting, securitySaveBusy,
         bridge.status, bridge.retirementBusy, connectionRestarter.busy, realtimeVoiceLease.active, screenShareSession.state, composerContent.mediaAnalysis.state, composerContent.liveScreenAnalysis.state
     )

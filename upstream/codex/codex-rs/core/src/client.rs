@@ -2774,8 +2774,7 @@ impl ModelClientSession {
         }
 
         let disabled_trace = InferenceTraceContext::disabled();
-        match self
-            .stream_responses_websocket(
+        match Box::pin(self.stream_responses_websocket(
                 prompt,
                 model_info,
                 session_telemetry,
@@ -2788,7 +2787,7 @@ impl ModelClientSession {
                 /*warmup*/ true,
                 current_span_w3c_trace_context(),
                 &disabled_trace,
-            )
+            ))
             .await
         {
             Ok(WebsocketStreamOutcome::Stream(opened)) => {
@@ -2872,8 +2871,8 @@ impl ModelClientSession {
             WireApi::Responses => {
                 if self.client.responses_websocket_enabled() {
                     let request_trace = current_span_w3c_trace_context();
-                    match self
-                        .stream_responses_websocket(
+                    // Keep the transport-specific future out of the parent frame.
+                    match Box::pin(self.stream_responses_websocket(
                             prompt,
                             model_info,
                             session_telemetry,
@@ -2882,7 +2881,7 @@ impl ModelClientSession {
                             /*warmup*/ false,
                             request_trace,
                             inference_trace,
-                        )
+                        ))
                         .await?
                     {
                         WebsocketStreamOutcome::Stream(stream) => return Ok(*stream),
@@ -2892,7 +2891,7 @@ impl ModelClientSession {
                     }
                 }
 
-                ResponsesHttpExecutor::new(&self.client)
+                Box::pin(ResponsesHttpExecutor::new(&self.client)
                     .stream_responses_http(
                         &self.turn_state,
                         /*expected_auth_owner*/ None,
@@ -2903,7 +2902,7 @@ impl ModelClientSession {
                         sampling,
                         responses_metadata,
                         inference_trace,
-                    )
+                    ))
                     .await
             }
         }
