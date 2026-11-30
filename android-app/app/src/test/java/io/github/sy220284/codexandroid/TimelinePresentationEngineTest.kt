@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TimelinePresentationEngineTest {
+    @Test fun pristineNewConversationIsDisplayableButAnonymousContentIsRejected() = kotlinx.coroutines.runBlocking {
+        val owner = TimelinePresentationOwner()
+        val identity = TimelinePresentationIdentity(account = 4, session = 7, thread = null, epoch = 1)
+        val pristine = ActiveConversationContext("/workspace")
+        val empty = owner.prepare(identity, pristine, false)
+        assertTrue(empty.rows.isEmpty())
+        assertSame(empty, owner.prepared(identity, pristine, false))
+
+        val anonymousContent = pristine.copy(timeline = IndexedTimeline.from(listOf(
+            TimelineItem("foreign", "agentMessage", "不得显示"))))
+        assertNull(owner.prepared(identity, anonymousContent, false))
+        assertTrue(runCatching { owner.prepare(identity, anonymousContent, false) }.isFailure)
+    }
+
     @Test fun pageReentryReusesCompletedProjectionAndIdentityChangeInvalidates() = kotlinx.coroutines.runBlocking {
         val owner = TimelinePresentationOwner()
         val frame = ActiveConversationContext("/workspace", threadId = "thread",
