@@ -24,7 +24,7 @@ internal class WorkspaceNameConflict(val requestedName: String, val suggestedNam
     IOException("名称“$requestedName”已被占用，请确认其他名称后重试")
 
 internal class WorkspaceEditConflict(val diskText: String) :
-    IOException("文件已被其他操作修改，草稿已保留，请核对当前版本")
+    IllegalArgumentException("文件已被其他操作修改，草稿已保留，请核对当前版本")
 
 /**
  * All workspace edits stay under the app-owned projects root.

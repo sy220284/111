@@ -140,7 +140,9 @@ class WorkspaceFileActionsTest {
         try {
             WorkspaceFileActions.saveEditableText(root, text, "修改", "草稿")
             fail("外部修改必须保留")
-        } catch (_: IllegalArgumentException) {}
+        } catch (conflict: WorkspaceEditConflict) {
+            assertEquals("外部写入", conflict.diskText)
+        }
         assertEquals("外部写入", text.readText())
         val binary = File(root, "binary.dat").apply { writeBytes(byteArrayOf(0, 1, 2)) }
         try {
