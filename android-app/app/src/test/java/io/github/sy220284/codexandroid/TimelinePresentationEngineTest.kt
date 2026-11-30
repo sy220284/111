@@ -33,7 +33,8 @@ class TimelinePresentationEngineTest {
         assertNull(owner.prepared(id, revised, false))
         val fresh = owner.prepare(id, frame, false)
         assertNotSame(first.active, fresh.active)
-        val other = owner.prepare(id.copy(account = 2), frame, false)
+        val other = owner.prepare(id.copy(account = 2),
+            frame.copy(source = ConversationSourceIdentity(2, 2)), false)
         assertNotSame(fresh.active, other.active)
         assertNull(owner.prepared(id, frame, false))
     }
