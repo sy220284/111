@@ -243,11 +243,10 @@ prepare_arch() {
   fi
   mkdir -p "$index_dir"
   fetch_verified_repo_index "$packages_file" "$inrelease_file" "$apt_arch"
-  local selected_index="$index_dir/Packages.selected-node"
-  python3 "$ROOT_DIR/tools/runtime/termux_package_lock.py" select node "$apt_arch" "$packages_file" "$selected_index"
-  packages_file="$selected_index"
 
-  python3 "$ROOT_DIR/tools/runtime/termux_package_lock.py" node "$apt_arch" "$packages_file" "${RUNTIME_PACKAGES[@]}"
+  if [ "${DSH_RUNTIME_OFFLINE:-false}" != true ]; then
+    python3 "$ROOT_DIR/tools/runtime/termux_package_lock.py" node "$apt_arch" "$packages_file" "${RUNTIME_PACKAGES[@]}"
+  fi
 
   local jni_dir="$OUT_ROOT/jniLibs/$android_abi"
   local lib_dir="$OUT_ROOT/assets/runtime/node/$android_abi/lib"
