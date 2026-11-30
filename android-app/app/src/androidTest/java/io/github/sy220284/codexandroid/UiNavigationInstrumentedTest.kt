@@ -1403,6 +1403,43 @@ class UiNavigationInstrumentedTest {
             rule.waitForIdle()
             fragment.assertIsDisplayed()
             assertTrue("回合结束改变了片段阅读位置", kotlin.math.abs(fragment.fetchSemanticsNode().boundsInRoot.top - fragmentBefore) <= 2f)
+
+            // PR #150 unified independent commentary with formal reply pages.
+            // Exercise its actual lazy viewport, not only the parser's page count.
+            val progressText = (0 until 80).joinToString("") { "过程阅读位置 $it\n\n" }
+            val progress = TimelineEventReducer.reduce("item/started", JSONObject().put("turnId", "commentary-turn")
+                .put("item", JSONObject().put("id", "commentary-live").put("type", "agentMessage")
+                    .put("text", progressText).put("phase", "commentary")), emptyList()).single()
+            rule.runOnUiThread {
+                vm.activeTurn.value = "commentary-turn"
+                vm.running.value = true
+                vm.timeline.value = listOf(progress)
+            }
+            waitForPresentedTail("过程阅读位置 79\n\n")
+            viewport.performScrollToNode(hasText("过程阅读位置 40"))
+            viewport.performTouchInput { swipeDown(startY = centerY, endY = centerY + 100f, durationMillis = 500) }
+            rule.waitForIdle()
+            val processBounds = viewport.fetchSemanticsNode().boundsInRoot
+            val processLabel = (0 until 79).map { "过程阅读位置 $it" }.first { label ->
+                val node = rule.onNodeWithText(label)
+                node.isDisplayed() && node.fetchSemanticsNode().boundsInRoot.top >= processBounds.top + 1f
+            }
+            val processAnchor = rule.onNodeWithText(processLabel)
+            val processTop = processAnchor.fetchSemanticsNode().boundsInRoot.top
+            rule.onNodeWithTag("timeline-return-latest").assertIsDisplayed()
+            repeat(12) { n ->
+                rule.runOnUiThread {
+                    vm.timeline.value = TimelineEventReducer.reduce("item/agentMessage/delta", JSONObject()
+                        .put("turnId", "commentary-turn").put("itemId", "commentary-live")
+                        .put("delta", "过程增量内容 $n\n\n"), vm.timeline.value)
+                }
+                waitForPresentedTail("过程增量内容 $n\n\n")
+                processAnchor.assertIsDisplayed()
+                assertTrue("长过程回复追加改变了阅读锚点",
+                    kotlin.math.abs(processAnchor.fetchSemanticsNode().boundsInRoot.top - processTop) <= 2f)
+            }
+            rule.onNodeWithTag("timeline-return-latest").performClick()
+            rule.waitUntil(10_000L) { rule.onNodeWithText("过程增量内容 11").isDisplayed() }
         } finally {
             rule.runOnUiThread { vm.timeline.value = emptyList(); vm.running.value = false; vm.activeTurn.value = null }
         }
