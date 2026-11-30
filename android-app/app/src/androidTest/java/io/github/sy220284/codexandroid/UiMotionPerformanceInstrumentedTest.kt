@@ -45,7 +45,12 @@ class UiMotionPerformanceInstrumentedTest {
                 }
                 val rect = Rect()
                 action.getBoundsInScreen(rect)
-                if (action.isVisibleToUser && !rect.isEmpty) return rect
+                val labelBounds = Rect()
+                root.getBoundsInScreen(labelBounds)
+                // Touch the visible part of the actual labeled action, rather than
+                // the potentially much larger ancestor's center.
+                if (action.isVisibleToUser && !rect.isEmpty &&
+                    (!clickable || action.isEnabled && rect.intersect(labelBounds))) return rect
             } finally { if (owned) action.recycle() }
         }
         for (i in 0 until root.childCount) {
@@ -74,9 +79,12 @@ class UiMotionPerformanceInstrumentedTest {
         val root = instrumentation.uiAutomation.rootInActiveWindow
         val evidence = StringBuilder()
         fun describe(node: AccessibilityNodeInfo, depth: Int) {
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
             evidence.append(" ".repeat(depth)).append(node.className).append(" text=").append(node.text)
                 .append(" description=").append(node.contentDescription).append(" visible=").append(node.isVisibleToUser)
-                .append(" clickable=").append(node.isClickable).append('\n')
+                .append(" clickable=").append(node.isClickable).append(" enabled=").append(node.isEnabled)
+                .append(" bounds=").append(bounds.toShortString()).append('\n')
             for (i in 0 until node.childCount) node.getChild(i)?.let { child ->
                 try { describe(child, depth + 1) } finally { child.recycle() }
             }
@@ -125,6 +133,7 @@ class UiMotionPerformanceInstrumentedTest {
         val drawerRoundStarts = mutableListOf<Long>()
         val transcriptOnly = InstrumentationRegistry.getArguments().getString("transcriptOnly") == "true"
         var completedDrawerRounds = 0
+        var scrollAnchorVerified = false
         val memory = android.os.Debug.MemoryInfo()
         fun pssKib(): Int {
             android.os.Debug.getMemoryInfo(memory)
@@ -171,6 +180,7 @@ class UiMotionPerformanceInstrumentedTest {
                 refreshRate = it.display?.refreshRate ?: 60f
             }
             waitForLabel("打开侧边导航", clickable = true)
+            waitForLabel("输入任务指令")
             Thread.sleep(700)
             val rendererDump = instrumentation.uiAutomation.executeShellCommand(
                 "dumpsys gfxinfo " + instrumentation.targetContext.packageName)
@@ -196,6 +206,10 @@ class UiMotionPerformanceInstrumentedTest {
                 beginStage("settings_back_chat_entrance")
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 Thread.sleep(650)
+                // Both settings and chat expose the same drawer button. It
+                // cannot establish a successful Back navigation. Require the
+                // conversation-only input first, then the actual send control.
+                waitForLabel("输入任务指令")
                 waitForLabel("打开侧边导航", clickable = true)
                 waitForLabel("发送给 Codex")
                 completedDrawerRounds++
@@ -233,6 +247,7 @@ class UiMotionPerformanceInstrumentedTest {
             val after = waitForLabel(anchor.first, textOnly = true)
             assertTrue("实际滚动阅读位置偏移：" + anchor.second + " -> " + after,
                 kotlin.math.abs(after.top - anchor.second.top) <= 2)
+            scrollAnchorVerified = true
             beginStage("reply_scroll_return")
             physicalTap("返回最新进度")
             waitForLabel("新增内容 9", textOnly = true)
@@ -330,7 +345,7 @@ class UiMotionPerformanceInstrumentedTest {
                     roundFrames[(kotlin.math.ceil(roundFrames.size * .95).toInt() - 1).coerceAtLeast(0)] / 1_000_000.0))
         }
         report.put("drawer_open_rounds", drawerRounds)
-        report.put("long_reply_scroll_anchor_verified", scenarioFailure == null)
+        report.put("long_reply_scroll_anchor_verified", scrollAnchorVerified)
         report.put("scenario_completed", scenarioFailure == null)
         scenarioFailure?.let { failure ->
             report.put("failed_stage", stageStarts.lastOrNull()?.second ?: "startup")
