@@ -9,6 +9,8 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 internal fun defaultWorkspaceContentName(kind: String, occupied: Set<String>): String {
     val prefix = if (kind == "file") "新建文件" else "新建文件夹"
@@ -26,6 +28,14 @@ internal class WorkspaceNameConflict(val requestedName: String, val suggestedNam
  * File operations are independent of Compose and can be tested on the JVM.
  */
 object WorkspaceFileActions {
+    // Fixed stripes serialize every in-process writer without retaining one lock per historical path.
+    private val editLocks = Array(64) { ReentrantLock() }
+
+    private inline fun <T> withEditLock(file: File, operation: () -> T): T {
+        val path = file.canonicalFile.path
+        return editLocks[(path.hashCode() and Int.MAX_VALUE) % editLocks.size].withLock(operation)
+    }
+
     private fun source(root: File, candidate: File): File {
         val base = root.canonicalFile
         val file = candidate.canonicalFile
@@ -185,14 +195,20 @@ object WorkspaceFileActions {
     fun saveEditableText(root: File, file: File, expected: String, draft: String) {
         require(draft.toByteArray(Charsets.UTF_8).size <= EDITABLE_BYTES) { "编辑内容超过 1 MB" }
         require(!draft.contains('\u0000')) { "编辑内容包含无效字符" }
-        require(readEditableText(root, file) == expected) {
-            "文件已被其他操作修改，草稿仍保留。请复制草稿并重新打开文件后合并修改"
+        withEditLock(file) {
+            require(readEditableText(root, file) == expected) {
+                "文件已被其他操作修改，草稿仍保留。请复制草稿并重新打开文件后合并修改"
+            }
+            saveTextAtomically(root, file, draft)
         }
-        saveText(root, file, draft)
     }
 
     /** A save either replaces the full file or keeps the original byte-for-byte. */
     fun saveText(root: File, file: File, text: String) {
+        withEditLock(file) { saveTextAtomically(root, file, text) }
+    }
+
+    private fun saveTextAtomically(root: File, file: File, text: String) {
         val validated = source(root, file)
         require(validated.isFile) { "目标不是可编辑文件" }
         val temporary = Files.createTempFile(validated.parentFile.toPath(), ".codex-edit-", ".part")
