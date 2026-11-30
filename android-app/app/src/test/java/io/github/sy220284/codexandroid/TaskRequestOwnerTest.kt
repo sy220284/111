@@ -17,6 +17,27 @@ class TaskRequestOwnerTest {
         assertFalse(owner.matches(42L, 8L))
     }
 
+    @Test fun operationIdentityCannotMoveAcrossWorkspaceThreadProjectOrEnvironment() {
+        val operation = TaskOperationIdentity(
+            owner = TaskRequestOwner(42L, 7L),
+            workspace = "/workspace/a",
+            projectId = "project-a",
+            threadId = "thread-a",
+            environment = "remote-a|https://remote.example|/workspace/a"
+        )
+        assertTrue(operation.matches(42L, 7L, "/workspace/a", "project-a", "thread-a",
+            "remote-a|https://remote.example|/workspace/a"))
+        assertFalse(operation.matches(42L, 7L, "/workspace/b", "project-a", "thread-a",
+            "remote-a|https://remote.example|/workspace/a"))
+        assertFalse(operation.matches(42L, 7L, "/workspace/a", "project-b", "thread-a",
+            "remote-a|https://remote.example|/workspace/a"))
+        assertFalse(operation.matches(42L, 7L, "/workspace/a", "project-a", "thread-b",
+            "remote-a|https://remote.example|/workspace/a"))
+        assertFalse(operation.matches(42L, 7L, "/workspace/a", "project-a", "thread-a", null))
+        assertFalse(operation.matches(42L, 8L, "/workspace/a", "project-a", "thread-a",
+            "remote-a|https://remote.example|/workspace/a"))
+    }
+
     @Test fun staleOwnerRejectsSendAndLateResponse() = runBlocking {
         val owner = TaskRequestOwner(42L, 7L)
         var account = 8L
