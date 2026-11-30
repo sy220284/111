@@ -88,21 +88,6 @@ class MainActivity : ComponentActivity() {
         refreshWorkspaceAccess()
     }
 
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        // Debug-device evidence only: distinguish a Back event reaching the
-        // Activity from a shell callback consuming it or an IME handling it.
-        val traceBack = event.keyCode == android.view.KeyEvent.KEYCODE_BACK &&
-            (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        if (traceBack) {
-            val ime = androidx.core.view.ViewCompat.getRootWindowInsets(window.decorView)
-                ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime())
-            android.util.Log.d("CodexNavigation", "back key action=${event.action} focus=${hasWindowFocus()} ime=$ime")
-        }
-        val handled = super.dispatchKeyEvent(event)
-        if (traceBack) android.util.Log.d("CodexNavigation", "back key action=${event.action} handled=$handled")
-        return handled
-    }
-
     private fun requestStorageAccess() {
         permissionError = ""
         if (Build.VERSION.SDK_INT >= 30) {
