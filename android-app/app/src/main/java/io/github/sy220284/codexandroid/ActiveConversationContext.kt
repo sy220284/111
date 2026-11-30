@@ -17,9 +17,13 @@ data class ActiveConversationContext(
     val timeline: List<TimelineItem> = emptyList(),
     val diff: String = "",
     val modelProvider: String? = null,
-    val remote: RemoteExecutionBinding? = null
+    val remote: RemoteExecutionBinding? = null,
+    val source: ConversationSourceIdentity? = null
 ) {
     val header get() = ConversationHeader(workspace, threadId, turnId, running, diff, remote)
+}
+data class ConversationSourceIdentity(val session: Long, val account: Long) {
+    fun matches(session: Long?, account: Long): Boolean = this.session == session && this.account == account
 }
 data class ConversationHeader(val workspace: String, val threadId: String?, val turnId: String?,
     val running: Boolean, val diff: String, val remote: RemoteExecutionBinding? = null)
