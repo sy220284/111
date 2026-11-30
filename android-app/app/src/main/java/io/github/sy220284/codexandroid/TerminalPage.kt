@@ -47,7 +47,6 @@ import java.io.File
 fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((String) -> Unit)? = null) {
     var command by rememberSaveable { mutableStateOf("") }
     var interactive by rememberSaveable { mutableStateOf(false) }
-    var allowNetwork by remember { mutableStateOf(false) }
     var ttyRows by rememberSaveable { mutableStateOf("24") }
     var ttyCols by rememberSaveable { mutableStateOf("80") }
     var showTerminalSize by rememberSaveable { mutableStateOf(false) }
@@ -111,7 +110,7 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
     fun beginConfirmation() {
         if (command.isBlank() || vm.terminalSession.value.running || vm.terminalStarting.value ||
             vm.threadSwitching.value || confirmation != null) return
-        confirmation = TerminalExecutionConfirmation(command.trim(), interactive, allowNetwork,
+        confirmation = TerminalExecutionConfirmation(command.trim(), interactive,
             vm.activeWorkspace.value, vm.activeThread.value, vm.bridge.connectedSession.value,
             vm.catalogWarmup.accountRevision.value)
         // Both the IME action and the primary button enter the same confirmation path.
@@ -515,15 +514,7 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
                     WhiteSwitch(checked = interactive, onCheckedChange = { interactive = it },
                         enabled = !session.running && !terminalStarting)
                 }
-                CodexNotice("本机执行 · 完整应用权限。命令可访问工作区外的应用可读写文件。", NoticeTone.Info)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("请求本次命令联网", style = MaterialTheme.typography.bodyMedium)
-                        Text("关闭时向核心请求限制联网；系统隔离尚未建立。", color = Ink.muted, style = MaterialTheme.typography.labelSmall)
-                    }
-                    WhiteSwitch(checked = allowNetwork, onCheckedChange = { allowNetwork = it },
-                        enabled = !session.running && !terminalStarting)
-                }
+                CodexNotice("本机执行 · 完整应用权限。当前没有独立系统沙箱，命令可使用应用有权访问的本机文件与网络。", NoticeTone.Info)
                 if (navigate != null) CodexTextAction(onClick = {
                     val instruction = if (command.isBlank()) "请协助我检查当前工作区，提出需要执行的命令及原因。"
                         else "请先检查以下命令的目的、风险与执行位置；根据当前任务提出执行建议：\n" + command
@@ -558,7 +549,7 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
                     .takeIf { it != "." }?.let { "projects/" + it }.orEmpty()
                     .ifBlank { "projects/" } +
                 (if (approved.tty) "\n交互式 PTY 终端" else "\n流式命令") +
-                (if (approved.network) "\n本次允许联网" else "\n已请求限制联网（Android 系统级隔离未验证）"),
+                "\n完整应用权限（包含本机文件与网络）",
             confirmLabel = if (approved.risk.dangerous) "确认执行高风险命令" else "确认执行",
             destructive = approved.risk.dangerous,
             confirmEnabled = sameOwner && !session.running && !terminalStarting,
@@ -568,7 +559,6 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
                         (listOf(approved.command) + recentCommands.filterNot { it == approved.command }).take(10)
                     )
                     historyPosition = TerminalHistoryPosition()
-                    allowNetwork = false
                 }
                 confirmation = null
             },
