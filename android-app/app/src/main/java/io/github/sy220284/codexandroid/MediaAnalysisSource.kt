@@ -32,7 +32,8 @@ internal suspend fun CodexViewModel.establishMediaAnalysisSource(draftOwner: Str
     val id = response.getJSONObject("thread").getString("id")
     check(id.isNotBlank() && permit()) { "会话建立结果需核对；原草稿已保留" }
     composerDrafts.update { ThreadComposerDrafts.attachNewThread(it, id, draftOwner) }
-    conversationState.update { it.copy(threadId = id, modelProvider = submission.provider) }
+    conversationState.update { it.copy(threadId = id, modelProvider = submission.provider,
+        source = ConversationSourceIdentity(owner.epoch, owner.account)) }
     onCreated(id)
     sessions.refreshChanged(id)
 }
