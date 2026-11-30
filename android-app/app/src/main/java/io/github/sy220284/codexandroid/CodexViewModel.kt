@@ -271,7 +271,10 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
         historyTurnOutcomes = null
         val epoch = ++timelineEpoch
         agentDraftWorkspace.value = if (agentDraft) workspace else null
-        conversationState.value = ActiveConversationContext(workspace, projectId)
+        val source = bridge.connectedSession.value?.let { session ->
+            ConversationSourceIdentity(session, catalogWarmup.accountRevision.value)
+        }
+        conversationState.value = ActiveConversationContext(workspace, projectId, source = source)
         restoreComposerOptions(null)
         viewModelScope.launch { timelineWindow.clear(epoch) }
         return true
