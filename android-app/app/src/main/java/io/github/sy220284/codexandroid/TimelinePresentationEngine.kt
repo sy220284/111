@@ -143,7 +143,8 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
         val initial = remember(vm, thread, session, account, lifecycle) {
             val frame = vm.conversationState.value
             if (frame.threadId == thread && vm.bridge.connectedSession.value == session &&
-                vm.catalogWarmup.accountRevision.value == account) {
+                vm.catalogWarmup.accountRevision.value == account &&
+                frame.source?.matches(session, account) == true) {
                 vm.timelinePresentation.prepared(
                     TimelinePresentationIdentity(account, session, thread, vm.timelineEpoch), frame, hasEarlier)
             } else null
@@ -155,14 +156,16 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
                     .conflate().collect { (snapshot, older) ->
                         if (snapshot.threadId != thread ||
                             vm.bridge.connectedSession.value != session ||
-                            vm.catalogWarmup.accountRevision.value != account) value = null
+                            vm.catalogWarmup.accountRevision.value != account ||
+                            snapshot.source?.matches(session, account) != true) value = null
                         else {
                             val epoch = vm.timelineEpoch
                             val identity = TimelinePresentationIdentity(account, session, thread, epoch)
                             val prepared = vm.timelinePresentation.prepare(identity, snapshot, older)
                             fun owns() = vm.conversationState.value.threadId == thread &&
                                 vm.timelineEpoch == epoch && vm.bridge.connectedSession.value == session &&
-                                vm.catalogWarmup.accountRevision.value == account
+                                vm.catalogWarmup.accountRevision.value == account &&
+                                vm.conversationState.value.source?.matches(session, account) == true
                             if (owns()) {
                                 // A retained, already visible exact snapshot needs no new frame gate.
                                 if (value !== prepared) {
