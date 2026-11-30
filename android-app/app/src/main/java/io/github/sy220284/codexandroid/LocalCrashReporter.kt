@@ -23,6 +23,8 @@ internal object LocalCrashReporter {
         navigation.updateAndGet { old -> if (old.lastOrNull() == state) old else (old + state).takeLast(16) }
     }
 
+    internal fun navigationSnapshot(): List<String> = navigation.get()
+
     fun format(throwable: Throwable, atMillis: Long, navigationStates: List<String> = emptyList()): String {
         val frames = throwable.stackTrace.take(12).joinToString("\n") { frame ->
             "  " + frame.className + "." + frame.methodName + ":" + frame.lineNumber
@@ -52,7 +54,7 @@ internal object LocalCrashReporter {
                     val log = file(app)
                     if (!log.parentFile.isDirectory && !log.parentFile.mkdirs())
                         throw IOException("无法创建本机诊断目录")
-                    val entry = format(failure, System.currentTimeMillis(), navigation.get()) + "\n\n"
+                    val entry = format(failure, System.currentTimeMillis(), navigationSnapshot()) + "\n\n"
                     val old = if (log.isFile) log.readText(Charsets.UTF_8).takeLast(MAX_BYTES / 2) else ""
                     log.writeText((old + entry).takeLast(MAX_BYTES), Charsets.UTF_8)
                 }
