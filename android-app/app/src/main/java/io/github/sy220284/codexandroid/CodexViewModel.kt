@@ -31,7 +31,9 @@ class CodexViewModel(application: Application) : AndroidViewModel(application) {
     val activeProjectId = ConversationField(conversationState, { it.projectId }) { s, v -> s.copy(projectId = v) }
     val projectCatalogRevision = MutableStateFlow(0)
     val planApprovalBusy = MutableStateFlow(false)
-    val activeThread = ConversationField(conversationState, { it.threadId }) { s, v -> s.copy(threadId = v) }
+    val activeThread = ConversationField(conversationState, { it.threadId }) { s, v ->
+        s.copy(threadId = v, source = if (v == null) null else s.source)
+    }
     internal val activeModelProvider = ConversationField(conversationState, { it.modelProvider }) { s, v -> s.copy(modelProvider = v) }
     internal val threadActivities = MutableStateFlow<Map<String, ThreadActivity>>(emptyMap())
     val threadSwitching = MutableStateFlow(false)
