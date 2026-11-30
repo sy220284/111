@@ -1084,7 +1084,9 @@ class CodexInteractionComponentsInstrumentedTest {
         try {
             rule.setContent {
                 CodexTheme {
-                    if (open.value) FileEditor(file, root, onBack = { open.value = false })
+                    if (open.value) FileEditor(file, root,
+                        saveMutation = { write -> AppDataTransfer.mutateLocal(write) },
+                        onBack = { open.value = false })
                 }
             }
             waitForEditor()

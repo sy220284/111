@@ -53,6 +53,15 @@ class GlobalWorkSnapshotTest {
         }
     }
 
+    @Test fun exclusiveWorkspaceWriteBlocksCoreAdmissionAndMaintenance() {
+        val snapshot = idle().copy(workspaceWriteBusy = true)
+        assertTrue(snapshot.hasActiveWork)
+        assertTrue(snapshot.requiresForegroundProtection)
+        assertFalse(snapshot.canStartNewTask)
+        assertFalse(snapshot.canDisruptCoreOrData)
+        assertTrue(snapshot.blockReason.contains("工作区"))
+    }
+
     @Test fun unrelatedBackgroundTasksDoNotBlockNormalParallelThreadCreation() {
         assertTrue(idle().copy(executingThreads = 3).canStartNewTask)
         assertTrue(idle().copy(terminalRunning = true).canStartNewTask)

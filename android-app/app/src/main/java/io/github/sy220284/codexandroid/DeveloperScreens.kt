@@ -75,7 +75,7 @@ fun WorkspacePage(vm: CodexViewModel) {
         if (uri != null) scope.launch {
             val importFolder = folder.canonicalFile
             try {
-                val result = AppDataTransfer.mutateLocal {
+                val result = AppDataTransfer.mutateWorkspace(vm) {
                     val name = ctx.contentResolver.query(
                         uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
                     )?.use { cursor ->
@@ -129,7 +129,9 @@ fun WorkspacePage(vm: CodexViewModel) {
     }
 
     if (focus != null) {
-        FileEditor(focus!!, root, onBack = { focus = null; refresh++ })
+        FileEditor(focus!!, root,
+            saveMutation = { write -> AppDataTransfer.mutateWorkspace(vm, write) },
+            onBack = { focus = null; refresh++ })
         return
     }
     BackHandler(enabled = folder != root) {
@@ -274,7 +276,7 @@ fun WorkspacePage(vm: CodexViewModel) {
                     keyboardController?.hide()
                     scope.launch {
                         try {
-                            val created = AppDataTransfer.mutateLocal {
+                            val created = AppDataTransfer.mutateWorkspace(vm) {
                                 if (requestedKind == "file")
                                     WorkspaceFileActions.createTextFile(root, requestedFolder, requestedName)
                                 else WorkspaceFileActions.createFolder(root, requestedFolder, requestedName)
@@ -449,7 +451,7 @@ fun WorkspacePage(vm: CodexViewModel) {
                         fileAction = null
                         scope.launch {
                             try {
-                                val changed = AppDataTransfer.mutateLocal {
+                                val changed = AppDataTransfer.mutateWorkspace(vm) {
                                     WorkspaceFileActions.rename(root, target, renameName)
                                 }
                                 notice = "已重命名为：" + changed.name
@@ -492,7 +494,7 @@ fun WorkspacePage(vm: CodexViewModel) {
                         keyboardController?.hide()
                         scope.launch {
                             try {
-                                val copied = AppDataTransfer.mutateLocal {
+                                val copied = AppDataTransfer.mutateWorkspace(vm) {
                                     WorkspaceFileActions.copy(root, target, finalFolder, finalName)
                                 }
                                 notice = "已复制：" + copied.name
@@ -524,7 +526,7 @@ fun WorkspacePage(vm: CodexViewModel) {
                     fileAction = null
                     scope.launch {
                         try {
-                            AppDataTransfer.mutateLocal {
+                            AppDataTransfer.mutateWorkspace(vm) {
                                 WorkspaceFileActions.delete(root, target)
                             }
                             notice = "已删除：" + target.name
