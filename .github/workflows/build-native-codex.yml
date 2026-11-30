@@ -498,6 +498,19 @@ jobs:
           cargo test --locked -p codex-core --test all pre_sampling_compact_runs_after_resume_and_switch_to_smaller_model
           cargo test --locked -p codex-core --test all body_after_prefix_model_switch_budget_compacts_with_next_model
           cargo test --locked -p codex-app-server --test all media_sample_native_
+      - name: 验证模型超时、断流恢复及会话索引安全修复
+        working-directory: upstream/codex/codex-rs
+        run: |
+          set -euo pipefail
+          CARGO_BUILD_JOBS="$(python3 "$GITHUB_WORKSPACE/tools/build/build_progress.py" --jobs rust)"
+          export CARGO_BUILD_JOBS
+          cargo test --locked -p codex-model-provider --lib catalog_deadline_returns_request_timeout 2>&1 | tee "$RUNNER_TEMP/catalog-timeout-tests.log"
+          grep -F "catalog_deadline_returns_request_timeout ... ok" "$RUNNER_TEMP/catalog-timeout-tests.log"
+          cargo test --locked -p codex-core --test all websocket_fallback_switches_to_http_after_retries_exhausted 2>&1 | tee "$RUNNER_TEMP/response-retry-tests.log"
+          grep -F "websocket_fallback_switches_to_http_after_retries_exhausted ... ok" "$RUNNER_TEMP/response-retry-tests.log"
+          cargo test --locked -p codex-rollout --lib filesystem_repair_ 2>&1 | tee "$RUNNER_TEMP/rollout-repair-tests.log"
+          grep -F "filesystem_repair_updates_only_moved_identical_rollout ... ok" "$RUNNER_TEMP/rollout-repair-tests.log"
+          grep -F "filesystem_repair_preserves_existing_rollout_path ... ok" "$RUNNER_TEMP/rollout-repair-tests.log"
       - name: 验证工作站真实文件安全读取并构建 Linux 执行器
         working-directory: upstream/codex/codex-rs
         run: |
