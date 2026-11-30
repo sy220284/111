@@ -563,17 +563,11 @@ fun TerminalPage(vm: CodexViewModel, embedded: Boolean = false, navigate: ((Stri
             destructive = approved.risk.dangerous,
             confirmEnabled = sameOwner && !session.running && !terminalStarting,
             onConfirm = {
-                // Re-read authority at the action, rather than trusting a rendered snapshot.
-                if (!approved.matches(vm.activeWorkspace.value, vm.activeThread.value,
-                        vm.bridge.connectedSession.value, vm.catalogWarmup.accountRevision.value,
-                        vm.threadSwitching.value) || vm.terminalSession.value.running || vm.terminalStarting.value) {
-                    vm.errors.value = vm.errors.value + ("terminal" to "执行环境已变化，命令未执行，请重新确认")
-                } else {
+                if (vm.startTerminalCommand(approved)) {
                     recentCommands = ArrayList(
                         (listOf(approved.command) + recentCommands.filterNot { it == approved.command }).take(10)
                     )
                     historyPosition = TerminalHistoryPosition()
-                    vm.startTerminalCommand(approved.command, tty = approved.tty, networkEnabled = approved.network)
                     allowNetwork = false
                 }
                 confirmation = null
