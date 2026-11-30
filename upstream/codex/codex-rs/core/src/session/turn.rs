@@ -2274,7 +2274,10 @@ async fn run_sampling_request(
         let submitted_media: Vec<_> = [MediaInputKind::Image, MediaInputKind::Audio].into_iter().filter(|kind| prompt.input.iter().any(|item| response_item_has_media(item, *kind))).collect();
         let mut draining_for_mailbox = false;
         let tool_cancellation = cancellation_token.child_token();
-        let result = try_run_sampling_request(
+        // This request future contains the complete stream, tool and accounting state.
+        // Keep it off the runtime worker stack so repeated WebSocket attempts do not
+        // exhaust the smaller stacks used by Android and the native test harness.
+        let result = Box::pin(try_run_sampling_request(
             &mut sampling_request,
             tool_runtime.clone(),
             Arc::clone(&sess),
@@ -2289,7 +2292,7 @@ async fn run_sampling_request(
             cancellation_token.child_token(),
             &mut draining_for_mailbox,
             &tool_cancellation,
-        )
+        ))
         .await;
         if SamplingInterrupt::enabled(&turn_context) && tool_cancellation.is_cancelled() {
             return Err(CodexErr::TurnAborted);
