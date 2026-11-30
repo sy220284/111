@@ -61,7 +61,8 @@ internal class AndroidDynamicToolHost(
                     try {
                         val executor = AndroidDynamicToolExecutor(vm.bridge.events) { method, params, epoch, timeout ->
                             check(epoch == owner.epoch) { "动态工具请求连接已变化" }
-                            owner.request(vm, method, params, timeout)
+                            owner.request(vm, method, params, timeout,
+                                additionalPermit = { prompt in vm.bridge.prompts.value })
                         }
                         executor.execute(prompt)
                     } catch (cancelled: CancellationException) {
