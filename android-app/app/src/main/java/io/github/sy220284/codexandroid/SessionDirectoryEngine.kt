@@ -17,12 +17,33 @@ internal data class SessionDirectoryScope(
 internal data class SessionDirectoryInput(
     val scope: SessionDirectoryScope, val response: JSONObject?,
     val sectionRows: List<JSONObject>?, val versions: AnswerVersionState,
-    val searchResult: Pair<Pair<Boolean, String>, List<JSONObject>>?, val pins: Set<String>
+    val searchResult: Pair<Pair<Boolean, String>, List<JSONObject>>?, val pins: Set<String>,
+    val activeId: String? = null, val runningIds: Set<String> = emptySet()
 ) {
     val available: Boolean get() = if (scope.sectionId != null && !scope.fullText) sectionRows != null
         else response != null || (scope.fullText && searchResult?.first == (scope.archived to scope.query.trim()))
 }
-internal data class SessionDirectoryPresentation(val rows: List<JSONObject>, val pinned: Set<String>)
+internal data class SessionDirectoryPresentation(val rows: List<JSONObject>, val pinned: Set<String>,
+    val activeId: String? = null, val runningIds: Set<String> = emptySet(),
+    val groups: List<Pair<String, List<JSONObject>>> = emptyList()) {
+    fun matchesGroups(active: String?, running: Set<String>) = activeId == active && runningIds == running
+}
+
+internal fun groupSessionDirectory(ordered: List<JSONObject>, pinned: Set<String>,
+    activeId: String?, runningIds: Set<String>): List<Pair<String, List<JSONObject>>> {
+    val buckets = Array(4) { ArrayList<JSONObject>() }
+    for (row in ordered) {
+        val id = SessionListPolicy.id(row)
+        buckets[when {
+            id in pinned -> 0
+            id == activeId -> 1
+            id in runningIds -> 2
+            else -> 3
+        }].add(row)
+    }
+    return listOf("置顶", "当前会话", "后台运行", "历史会话")
+        .mapIndexedNotNull { index, label -> buckets[index].takeIf { it.isNotEmpty() }?.let { label to it } }
+}
 
 internal object SessionDirectoryEngine {
     fun project(input: SessionDirectoryInput, binding: (String) -> RemoteExecutionBinding?): SessionDirectoryPresentation =
@@ -71,8 +92,10 @@ internal object SessionDirectoryEngine {
                 if (remote != null) bound != null && bound.id == remote.id && bound.cwd == remote.cwd
                 else bound == null && entry.row.optString("cwd") == scope.workspace
             }
-            return SessionDirectoryPresentation(rows.map { it.row },
-                rows.filter { it.root in input.pins }.mapTo(hashSetOf()) { it.id })
+            val orderedRows = rows.map { it.row }
+            val pinnedIds = rows.filter { it.root in input.pins }.mapTo(hashSetOf()) { it.id }
+            return SessionDirectoryPresentation(orderedRows, pinnedIds, input.activeId, input.runningIds,
+                groupSessionDirectory(orderedRows, pinnedIds, input.activeId, input.runningIds))
         }
 
         private fun ordered(input: SessionDirectoryInput, rows: List<JSONObject>): List<Entry> {
@@ -101,8 +124,10 @@ internal fun collectNormalSessionDirectory(vm: CodexViewModel, publishDirectory:
     val pins by vm.sessions.pins.collectAsStateWithLifecycle()
     val workspace by vm.activeWorkspace.collectAsStateWithLifecycle()
     val remote by vm.conversationState.collectProjection { it.remote }
+    val activeId by vm.activeThread.collectAsStateWithLifecycle()
+    val runningIds by vm.threadExecutions.collectProjection { it.keys }
     val scope = SessionDirectoryScope(session, account, null, false, false, "", false, workspace, remote)
-    val input = SessionDirectoryInput(scope, data["sidebarThreads"], null, versions, null, pins)
+    val input = SessionDirectoryInput(scope, data["sidebarThreads"], null, versions, null, pins, activeId, runningIds)
     return NormalSessionDirectory(scope, collectSessionDirectory(vm, input, publishDirectory))
 }
 

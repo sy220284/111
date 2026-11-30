@@ -37,18 +37,21 @@ internal class WorkspaceTaskOperations(
         val selected = WorkspaceSelectionContract.validate(workspaceRoot,
             File(WorkspaceStorage.remap(vm.getApplication(), oldCwd)))
         relocateProject(projectId, owner)
-        val params = org.json.JSONObject().put("threadId", id).put("cwd", selected.absolutePath).put("excludeTurns", true)
         val isolated = AnswerWorkspaceStore.isolated(workspaceRoot, selected.absolutePath)
-        if (isolated) {
-            params.put("runtimeWorkspaceRoots", org.json.JSONArray().put(selected.absolutePath))
-            // Loaded running sessions reject permission overrides. Resume the
-            // established profile and verify it rather than attempting to change it.
-            if (id !in vm.threadExecutions.value) {
-                val config = owner.request(vm, "config/read", org.json.JSONObject().put("cwd", selected.absolutePath))
-                ComposerPermissionPolicy.apply(params, AnswerWorkspaceStore.permission(workspaceRoot, selected.absolutePath, ComposerPermissionPolicy.selected(config)))
-            }
+        // Loaded idle threads also retain a native runtime. The UI's execution
+        // map only describes active turns and cannot authorize configuration changes.
+        val loaded = ThreadResumeAdmission.isLoaded(id) { cursor ->
+            owner.request(vm, "thread/loaded/list", org.json.JSONObject().apply {
+                cursor?.let { put("cursor", it) }
+            })
         }
-        val resumed = if (id in vm.threadExecutions.value) owner.request(vm, "thread/resume", params)
+        owner.requireCurrent(vm)
+        val params = ThreadResumeAdmission.params(id, selected.absolutePath, isolated, loaded)
+        if (isolated && !loaded) {
+            val config = owner.request(vm, "config/read", org.json.JSONObject().put("cwd", selected.absolutePath))
+            ComposerPermissionPolicy.apply(params, AnswerWorkspaceStore.permission(workspaceRoot, selected.absolutePath, ComposerPermissionPolicy.selected(config)))
+        }
+        val resumed = if (loaded) owner.request(vm, "thread/resume", params)
             else vm.modelPreviews.request("thread/resume", params, expectedSession = expectedSession, sendPermit = permit)
         owner.requireCurrent(vm)
         if (isolated) AnswerWorkspaceStore.verifyRuntime(resumed, selected.absolutePath)

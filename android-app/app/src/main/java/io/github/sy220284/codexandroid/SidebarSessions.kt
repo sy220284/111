@@ -174,7 +174,7 @@ internal fun SidebarSessions(
     val remote by vm.conversationState.collectProjection { it.remote }
     val directoryInput = SessionDirectoryInput(SessionDirectoryScope(session, accountRevision, section?.id,
         fullText, archived, query, state.projectOnly, workspace, remote), response, sectionRows,
-        answerVersions, searchResult, pins)
+        answerVersions, searchResult, pins, activeId, executions.keys)
     // Only an exact normal-scope match consumes the prewarmed directory.
     // Search, archive, section and project filters retain their own existing query.
     val directory by if (directoryInput.scope == normalDirectory.scope) normalDirectory.presentation
@@ -284,6 +284,7 @@ internal fun SidebarSessions(
                 color = Ink.muted, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
         }
         SidebarSessionsContent(ordered = rows, modifier = Modifier.weight(1f).fillMaxWidth(),
+            prepared = directory?.getOrNull()?.takeIf { it.rows === rows },
             connected = connected, activeId = activeId, running = running, switching = busy,
             onOpenThread = { id ->
                 val row = rows.firstOrNull { SessionListPolicy.id(it) == id }
@@ -392,7 +393,8 @@ internal fun SidebarSessionsContent(
     readStates: Map<String, JSONObject> = emptyMap(), approvalsByThread: Map<String, Int> = emptyMap(),
     activeWorkspace: String = "", selectedIds: Set<String> = emptySet(), selecting: Boolean = false,
     onLongPress: ((JSONObject) -> Unit)? = null,
-    scroll: LazyListState? = null
+    scroll: LazyListState? = null,
+    prepared: SessionDirectoryPresentation? = null
 ) {
     val state = uiState ?: rememberSaveable(saver = SidebarUiState.Saver) { SidebarUiState() }
     val listState = scroll ?: rememberSidebarScroll(state)
@@ -400,26 +402,13 @@ internal fun SidebarSessionsContent(
     val searching = state.searching
     val archived = state.archived
     val runningIds = liveExecutions.keys
-    // A single pass over the already ordered directory; finite buckets preserve
-    // source order and avoid groupBy maps and sorting in the display path.
-    val grouped = remember(ordered, searching, selecting, archived, pinned, activeId, runningIds) {
+    // The normal directory's groups were prepared before opening the drawer.
+    // A scope-changing UI action can use the current projection immediately.
+    val grouped = remember(ordered, searching, selecting, archived, pinned, activeId, runningIds, prepared) {
         if (searching || selecting) listOf("" to ordered)
         else if (archived) listOf("已归档" to ordered)
-        else {
-            val buckets = Array(4) { ArrayList<JSONObject>() }
-            for (row in ordered) {
-                val id = SessionListPolicy.id(row)
-                val bucket = when {
-                    id in pinned -> 0
-                    id == activeId -> 1
-                    id in runningIds -> 2
-                    else -> 3
-                }
-                buckets[bucket].add(row)
-            }
-            listOf("置顶", "当前会话", "后台运行", "历史会话")
-                .mapIndexedNotNull { index, label -> buckets[index].takeIf { it.isNotEmpty() }?.let { label to it } }
-        }
+        else prepared?.takeIf { it.rows === ordered && it.matchesGroups(activeId, runningIds) }?.groups
+            ?: groupSessionDirectory(ordered, pinned, activeId, runningIds)
     }
     LazyColumn(state = listState, modifier = modifier.fillMaxWidth().testTag("sidebar-thread-list"),
         verticalArrangement = Arrangement.spacedBy(3.dp), contentPadding = PaddingValues(bottom = 8.dp)) {

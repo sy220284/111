@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TimelineViewportLayoutPolicyTest {
+    @Test fun firstMountLocatesTailOnlyWhenFollowing() {
+        assertEquals(32, TimelineViewportPolicy.initialTailIndex(33, false, true))
+        assertEquals(33, TimelineViewportPolicy.initialTailIndex(33, true, true))
+        assertEquals(-1, TimelineViewportPolicy.initialTailIndex(33, true, false))
+        assertEquals(-1, TimelineViewportPolicy.initialTailIndex(0, false, true))
+    }
     @Test fun visibilityChangesDoNotRequestTailFollow() {
         assertFalse(TimelineViewportPolicy.tailResized(100, -1))
         assertFalse(TimelineViewportPolicy.tailResized(-1, 100))

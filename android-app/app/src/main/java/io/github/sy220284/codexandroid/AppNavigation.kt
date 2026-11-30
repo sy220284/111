@@ -77,9 +77,10 @@ val pages = listOf(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun CodexShell(vm: CodexViewModel) {
-    var savedRoute by rememberSaveable { mutableStateOf(NavigationPolicy.startRoute) }
-    val selected = NavigationPolicy.canonicalRoute(savedRoute)
+    // The visible route is derived from one saved stack; no independently
+    // writable route can disagree with a completed Back transaction.
     var backHistory by rememberSaveable { mutableStateOf(listOf(NavigationPolicy.startRoute)) }
+    val selected = NavigationPolicy.currentPage(backHistory)
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val sidebarState = rememberSaveable(saver = SidebarUiState.Saver) { SidebarUiState() }
     val pageStateHolder = rememberSaveableStateHolder()
@@ -102,25 +103,35 @@ fun CodexShell(vm: CodexViewModel) {
     val pendingCount by vm.bridge.prompts.collectProjection { all -> all.count { it.method != "item/tool/call" } }
     val reduceMotion by UiPreferences.reducedMotion.collectAsStateWithLifecycle()
     // Keep the data owner warm, not an offscreen tree of interactive rows.
-    fun drawerHasInput() = drawer.isOpen || drawer.targetValue == DrawerValue.Open || drawer.isAnimationRunning
+    var drawerCommand by remember { mutableStateOf<DrawerValue?>(null) }
+    var drawerGeneration by remember { mutableLongStateOf(0L) }
+    var drawerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun drawerHasInput() = drawerCommand != null || drawer.isOpen ||
+        drawer.targetValue == DrawerValue.Open || drawer.isAnimationRunning
     val drawerOwnsInput = drawerHasInput()
-    val directoryCanPublish = !drawer.isAnimationRunning && drawer.currentValue == drawer.targetValue
+    val directoryCanPublish = drawerCommand == null && !drawer.isAnimationRunning && drawer.currentValue == drawer.targetValue
     var pendingNavigation by remember { mutableStateOf(NavigationPolicy.Pending()) }
     @Suppress("DEPRECATION")
+    fun moveDrawer(destination: DrawerValue) {
+        val generation = ++drawerGeneration
+        drawerCommand = destination
+        drawerJob?.cancel()
+        drawerJob = scope.launch {
+            try {
+                if (reduceMotion) drawer.snapTo(destination)
+                else drawer.animateTo(destination, tween(CodexMotion.navigation))
+            } finally {
+                if (drawerGeneration == generation) drawerCommand = null
+            }
+        }
+    }
     fun openDrawer() {
         pendingNavigation = NavigationPolicy.Pending()
         focusManager.clearFocus()
         keyboard?.hide()
-        scope.launch {
-            if (reduceMotion) drawer.snapTo(DrawerValue.Open) else drawer.animateTo(DrawerValue.Open, tween(CodexMotion.navigation))
-        }
+        moveDrawer(DrawerValue.Open)
     }
-    @Suppress("DEPRECATION")
-    fun closeDrawer() {
-        scope.launch {
-            if (reduceMotion) drawer.snapTo(DrawerValue.Closed) else drawer.animateTo(DrawerValue.Closed, tween(CodexMotion.navigation))
-        }
-    }
+    fun closeDrawer() = moveDrawer(DrawerValue.Closed)
     val operationSnacks = remember { SnackbarHostState() }
     val app = LocalContext.current.applicationContext as CodexApplication
     val pendingDeepLink by app.pendingDeepLink.collectAsStateWithLifecycle()
@@ -146,14 +157,13 @@ fun CodexShell(vm: CodexViewModel) {
     }
     // A destination is added to the return stack only when it becomes the actual page.
     fun commitPage(destination: String) {
-        if (NavigationPolicy.canonicalRoute(savedRoute) != destination) {
+        if (NavigationPolicy.currentPage(backHistory) != destination) {
             backHistory = NavigationPolicy.commitPageHistory(backHistory, destination)
             when (destination) {
                 "account" -> vm.refresh("account", "account/read")
                 "diagnostics" -> vm.refresh("diagnostics", "server/diagnostics")
             }
         }
-        savedRoute = destination
     }
     fun openSheet(route: String) {
         focusManager.clearFocus()
@@ -191,7 +201,7 @@ fun CodexShell(vm: CodexViewModel) {
                 openDrawer()
                 return@move
             }
-            "models" -> if (NavigationPolicy.canonicalRoute(savedRoute) != "settings") {
+            "models" -> if (NavigationPolicy.currentPage(backHistory) != "settings") {
                 openSheet("models")
                 return@move
             }
@@ -230,29 +240,8 @@ fun CodexShell(vm: CodexViewModel) {
         focusManager.clearFocus()
         keyboard?.hide()
     }
-    // An older saved route may still point to a screen now owned by an overlay.
     LaunchedEffect(Unit) {
-        val restored = selected
-        savedRoute = restored
-        // A previous build could save sheet destinations as full navigation entries.
-        // Strip them from the back stack before either restoring or navigating.
-        val history = NavigationPolicy.pageHistory(backHistory)
-        when {
-            UiFeatureCatalog.isSheet(restored) -> {
-                savedRoute = history.lastOrNull() ?: NavigationPolicy.startRoute
-                backHistory = history.ifEmpty { listOf(NavigationPolicy.startRoute) }
-                move(restored)
-            }
-            UiFeatureCatalog.byRoute[restored]?.surface !in
-                setOf(FeatureSurface.Page, FeatureSurface.Reader) -> {
-                savedRoute = "settings"
-                backHistory = (history + "settings").takeLast(18)
-            }
-            else -> {
-                backHistory = (if (history.lastOrNull() == restored) history
-                    else history + restored).takeLast(18)
-            }
-        }
+        backHistory = NavigationPolicy.restorePageHistory(backHistory)
     }
     val agentActionNavigation by vm.agentActionNavigation.collectAsStateWithLifecycle()
     LaunchedEffect(agentActionNavigation) {
@@ -271,8 +260,7 @@ fun CodexShell(vm: CodexViewModel) {
 
     val goBack: () -> Unit = {
         if (backHistory.size > 1) {
-            backHistory = backHistory.dropLast(1)
-            savedRoute = backHistory.last()
+            backHistory = NavigationPolicy.backPageHistory(backHistory)
             focusManager.clearFocus()
             keyboard?.hide()
         } else {
@@ -308,7 +296,7 @@ fun CodexShell(vm: CodexViewModel) {
         // Read the live native drawer state at dispatch, not the last composed flag.
         val closeNavigation = drawerHasInput() || !pendingNavigation.empty
         if ((app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
-            android.util.Log.d("CodexNavigation", "shell back route=$savedRoute history=${backHistory.size} " +
+            android.util.Log.d("CodexNavigation", "shell back route=${NavigationPolicy.currentPage(backHistory)} stack=$backHistory " +
                 "drawer=${drawer.currentValue}/${drawer.targetValue} animation=${drawer.isAnimationRunning} " +
                 "pending=${!pendingNavigation.empty} closeNavigation=$closeNavigation")
         }
@@ -317,6 +305,12 @@ fun CodexShell(vm: CodexViewModel) {
             pendingNavigation = NavigationPolicy.Pending()
             closeDrawer()
         } else goBack()
+        if ((app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+            android.util.Log.d("CodexNavigation", "back committed stack=$backHistory")
+    }
+    LaunchedEffect(selected, backHistory) {
+        if ((app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+            android.util.Log.d("CodexNavigation", "route applied=$selected stack=$backHistory")
     }
 
     Box(Modifier.fillMaxSize()) {

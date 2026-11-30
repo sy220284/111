@@ -202,6 +202,54 @@ async fn reconcile_rollout_preserves_existing_explicit_title() -> anyhow::Result
 }
 
 #[tokio::test]
+async fn filesystem_repair_updates_only_moved_identical_rollout() -> anyhow::Result<()> {
+    let home = TempDir::new().expect("temp dir");
+    let thread_id = ThreadId::new();
+    let old = write_rollout_with_user_message(
+        home.path(),
+        thread_id,
+        "Current",
+        ThreadHistoryMode::Paginated,
+    )?;
+    let runtime = codex_state::StateRuntime::init(
+        codex_state::SqliteConfig::new_for_testing(home.path().abs()),
+        "test-provider".to_string(),
+    )
+    .await?;
+    let initial = metadata::extract_metadata_from_rollout(&old, "test-provider")
+        .await?
+        .metadata;
+    runtime.upsert_thread(&initial).await?;
+    let moved_dir = home.path().join("sessions/2026/06/02");
+    std::fs::create_dir_all(&moved_dir)?;
+    let moved = moved_dir.join(old.file_name().expect("rollout filename"));
+    std::fs::rename(&old, &moved)?;
+    read_repair_rollout_path(
+        Some(runtime.as_ref()),
+        Some(thread_id),
+        Some(false),
+        &moved,
+    )
+    .await;
+    assert_eq!(
+        runtime.find_rollout_path_by_id(thread_id, Some(false)).await?,
+        Some(moved.clone())
+    );
+    read_repair_rollout_path(
+        Some(runtime.as_ref()),
+        Some(thread_id),
+        Some(false),
+        &moved,
+    )
+    .await;
+    assert_eq!(
+        runtime.find_rollout_path_by_id(thread_id, Some(false)).await?,
+        Some(moved)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn filesystem_repair_preserves_existing_rollout_path() -> anyhow::Result<()> {
     let home = TempDir::new().expect("temp dir");
     let thread_id = ThreadId::new();

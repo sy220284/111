@@ -99,6 +99,19 @@ internal fun ConversationTimelineViewport(
     val visibleGroups = displayRows.size + recoveryCount
     val logicalGroups = rows.size + recoveryCount
     val latestIndex = TimelineViewportPolicy.latestIndex(visibleGroups, olderPageVisible)
+    // On the first real list mount, schedule its next measurement at the
+    // tail rather than measuring the history head and then jumping to the end.
+    var initialTailRequested by remember(scroll, thread) { mutableStateOf(false) }
+    SideEffect {
+        if (contextLoading || items.isEmpty()) {
+            initialTailRequested = false
+        } else if (!initialTailRequested) {
+            initialTailRequested = true
+            val target = TimelineViewportPolicy.initialTailIndex(visibleGroups, olderPageVisible, mode.followsTail)
+            if (target >= 0 && scroll.layoutInfo.totalItemsCount == 0)
+                scroll.requestScrollToItem(target)
+        }
+    }
 
     val hasOlderPage by rememberUpdatedState(olderPageVisible)
     val currentGroupCount by rememberUpdatedState(visibleGroups)

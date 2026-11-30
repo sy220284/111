@@ -39,6 +39,17 @@ object NavigationPolicy {
         fun withSheet(route: String) = copy(sheet = route)
     }
 
+    internal fun restorePageHistory(routes: List<String>): List<String> =
+        pageHistory(routes).takeLast(18).ifEmpty { listOf(startRoute) }
+
+    internal fun currentPage(history: List<String>): String =
+        history.lastOrNull()?.let(::canonicalRoute)?.takeIf {
+            UiFeatureCatalog.byRoute[it]?.surface in setOf(FeatureSurface.Page, FeatureSurface.Reader)
+        } ?: startRoute
+
+    internal fun backPageHistory(history: List<String>): List<String> =
+        restorePageHistory(history).let { if (it.size > 1) it.dropLast(1) else it }
+
     /** A queued drawer destination is not a visited page. Only commit an
      * actual destination, deduplicate consecutive entries and retain the existing bound. */
     internal fun commitPageHistory(history: List<String>, destination: String): List<String> =

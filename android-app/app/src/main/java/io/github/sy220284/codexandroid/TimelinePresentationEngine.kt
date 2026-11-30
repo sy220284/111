@@ -153,7 +153,9 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(vm.conversationState, snapshotFlow { earlier }) { frame, older -> frame to older }
                     .conflate().collect { (snapshot, older) ->
-                        if (snapshot.threadId != thread) value = null
+                        if (snapshot.threadId != thread ||
+                            vm.bridge.connectedSession.value != session ||
+                            vm.catalogWarmup.accountRevision.value != account) value = null
                         else {
                             val epoch = vm.timelineEpoch
                             val identity = TimelinePresentationIdentity(account, session, thread, epoch)
@@ -165,7 +167,9 @@ internal fun collectTimelinePresentation(vm: CodexViewModel, thread: String?,
                                 // A retained, already visible exact snapshot needs no new frame gate.
                                 if (value !== prepared) {
                                     withFrameNanos { }
-                                    value = if (owns()) prepared else null
+                                    // Preserve a valid displayed frame when a later
+                                    // revision is waiting; never publish a retired owner.
+                                    if (owns()) value = prepared else value = null
                                 }
                             } else value = null
                         }

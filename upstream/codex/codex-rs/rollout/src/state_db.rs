@@ -577,6 +577,38 @@ pub async fn read_repair_rollout_path(
         // selected rollout path. After `thread/revert`, a scan can find multiple immutable
         // rollouts for one thread and cannot know which one SQLite selected.
         if metadata.rollout_path.as_path() != rollout_path {
+            // A move of the *same* immutable rollout is safe to repair, but
+            // a different rollout identity might be the pre-revert history.
+            // Never switch selected history based on timestamps or scan order.
+            let previous_name = metadata
+                .rollout_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(crate::rollout_file_name::RolloutFileName::parse);
+            let found_name = rollout_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(crate::rollout_file_name::RolloutFileName::parse);
+            if let (Some(previous), Some(found)) = (previous_name, found_name)
+                && previous == found
+                && found.thread_id() == thread_id
+                && archived_only.is_none_or(|archived| archived == metadata.archived_at.is_some())
+                && crate::compression::existing_rollout_path(&metadata.rollout_path)
+                    .await
+                    .is_none()
+                && crate::list::read_session_meta_line(rollout_path)
+                    .await
+                    .is_ok_and(|line| line.meta.id == thread_id)
+            {
+                match ctx
+                    .replace_rollout_path_if_current(thread_id, &metadata.rollout_path, rollout_path)
+                    .await
+                {
+                    Ok(true) => info!("state db repaired moved rollout with unchanged identity"),
+                    Ok(false) => info!("state db rollout move repair superseded by a newer selection"),
+                    Err(err) => warn!("state db rollout move repair failed: {err}"),
+                }
+            }
             return;
         }
         saw_existing_metadata = true;

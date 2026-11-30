@@ -236,7 +236,9 @@ class UiMotionPerformanceInstrumentedTest {
             beginStage("reply_stream_initial")
             scenario.onActivity { activity ->
                 val vm = (activity.application as CodexApplication).session
-                vm.activeTurn.value = "motion-live"; vm.running.value = true; vm.timeline.value = history + tail
+                val state = vm.conversationState.value
+                vm.conversationState.value = state.copy(turnId = "motion-live", running = true,
+                    timeline = IndexedTimeline.from(history + tail))
             }
             val tailRect = waitForLabel("流式阶段末尾", textOnly = true)
             beginStage("reply_scroll_drag")

@@ -162,6 +162,16 @@ class CoreStartupInstrumentedTest {
                 val params = JSONObject().put("cwd", workspace.absolutePath)
                     .put("config", JSONObject().put("mcp_servers." + ModelPreviewMcpServer.NAME, host.config()))
                 val id = bridge.request("thread/start", params).getJSONObject("thread").getString("id")
+                // A real loaded, idle session must rejoin without overwriting
+                // its runtime config; the preview registration must survive.
+                assertTrue(ThreadResumeAdmission.isLoaded(id) { cursor ->
+                    bridge.request("thread/loaded/list", JSONObject().apply { cursor?.let { put("cursor", it) } })
+                })
+                val resumed = bridge.request("thread/resume",
+                    ThreadResumeAdmission.params(id, workspace.absolutePath, false, true))
+                    .getJSONObject("thread")
+                assertEquals(id, resumed.getString("id"))
+                assertEquals(workspace.canonicalPath, File(resumed.getString("cwd")).canonicalPath)
                 val statusParams = CatalogRequestContract.mcpStatus(id).put("serverName", ModelPreviewMcpServer.NAME)
                 var ready = false
                 repeat(12) {

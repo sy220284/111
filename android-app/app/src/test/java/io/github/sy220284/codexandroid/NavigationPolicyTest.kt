@@ -29,6 +29,19 @@ class NavigationPolicyTest {
         assertEquals(long.drop(1) + "next", NavigationPolicy.commitPageHistory(long, "next"))
     }
 
+    @Test fun routeAndReturnHistoryHaveOneCanonicalOwner() {
+        var stack = NavigationPolicy.restorePageHistory(listOf("home", "chat", "settings", "about"))
+        assertEquals(listOf("chat", "settings"), stack)
+        repeat(20) {
+            assertEquals("settings", NavigationPolicy.currentPage(stack))
+            stack = NavigationPolicy.backPageHistory(stack)
+            assertEquals("chat", NavigationPolicy.currentPage(stack))
+            stack = NavigationPolicy.commitPageHistory(stack, "settings")
+        }
+        assertEquals(listOf("chat"), NavigationPolicy.restorePageHistory(listOf("invalid", "search")))
+        assertEquals(listOf("chat"), NavigationPolicy.backPageHistory(listOf("chat")))
+    }
+
     @Test fun coldStartRouteIsSingleTaskHome() {
         assertEquals("chat", NavigationPolicy.startRoute)
         assertTrue(NavigationPolicy.isCommon(NavigationPolicy.startRoute))
