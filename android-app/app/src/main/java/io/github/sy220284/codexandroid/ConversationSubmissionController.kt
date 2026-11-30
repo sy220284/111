@@ -161,7 +161,8 @@ internal class ConversationSubmissionController(
                             composerDrafts.update {
                                 ThreadComposerDrafts.attachNewThread(it, createdId, draftOwner)
                             }
-                            conversationState.update { it.copy(threadId = createdId, modelProvider = provider) }
+                            conversationState.update { it.copy(threadId = createdId, modelProvider = provider,
+                                source = ConversationSourceIdentity(owner.epoch, owner.account)) }
                             sessions.refreshChanged(createdId)
                         }
                     )
