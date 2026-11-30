@@ -115,9 +115,16 @@ internal fun collectSessionDirectory(
     // Scope changes (account, session, filter) start with no old presentation.
     // Only same-scope directory updates wait for a moving drawer to settle.
     return produceCodexUiState<Result<SessionDirectoryPresentation>?>(null, vm, input.scope) {
+        var lastPublished: SessionDirectoryInput? = null
         snapshotFlow { latest to canPublish }.collectLatest { (request, publish) ->
-            if (!request.available) value = null
-            else if (publish) {
+            if (!request.available) {
+                lastPublished = null
+                value = null
+            } else if (publish) {
+                // Opening and closing changes permission to publish, not directory data.
+                // Project-only membership still requires checking external bindings.
+                if (!request.scope.projectOnly && lastPublished == request && value?.isSuccess == true)
+                    return@collectLatest
                 val engine = vm.sessions.directoryCache
                 val prepared = codexLoadResult {
                     // Project-only rows consult persistent remote ownership, so that work belongs on IO.
@@ -125,7 +132,10 @@ internal fun collectSessionDirectory(
                         engine.project(request, vm.remoteBindings::forThread)
                     }
                 }
-                if (latest == request && canPublish) value = prepared
+                if (latest == request && canPublish) {
+                    value = prepared
+                    lastPublished = request.takeIf { prepared.isSuccess }
+                }
             }
         }
     }
