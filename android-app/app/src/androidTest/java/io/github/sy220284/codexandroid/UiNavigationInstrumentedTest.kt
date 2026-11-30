@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -531,10 +532,11 @@ class UiNavigationInstrumentedTest {
                 list.assertIsDisplayed()
                 rule.waitUntil(10_000L) {
                     rule.onAllNodes(hasTestTag("sidebar-thread-list")).fetchSemanticsNodes().singleOrNull()
-                        ?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange) == true
+                        ?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange)
+                        ?.maxValue?.invoke()?.let { it > 0f } == true
                 }
-                // Start native lazy-list scrolling, publish a fresh directory,
-                // then close while layout/prefetch work can still be pending.
+                // Exercise real populated lazy-list scrolling and directory
+                // replacement before removing the mounted layout.
                 list.performTouchInput { swipeUp(durationMillis = 150) }
                 rule.runOnUiThread { vm.data.value = vm.data.value + ("sidebarThreads" to directory(round + 10)) }
                 rule.onNodeWithTag("nav-settings").performClick()
