@@ -53,17 +53,21 @@ internal data class TaskOperationIdentity(
     val workspace: String,
     val projectId: String?,
     val threadId: String?,
-    val environment: String?
+    val environment: String?,
+    val conversationEpoch: Long
 ) {
-    fun matches(currentEpoch: Long?, currentAccount: Long, currentWorkspace: String,
+    fun matches(currentEpoch: Long?, currentAccount: Long, currentConversationEpoch: Long,
+        currentWorkspace: String,
         currentProjectId: String?, currentThreadId: String?, currentEnvironment: String?): Boolean =
-        owner.matches(currentEpoch, currentAccount) && workspace == currentWorkspace &&
+        owner.matches(currentEpoch, currentAccount) && conversationEpoch == currentConversationEpoch &&
+            workspace == currentWorkspace &&
             projectId == currentProjectId && threadId == currentThreadId &&
             environment == currentEnvironment
 
     fun current(vm: CodexViewModel): Boolean = matches(
         vm.bridge.connectedSession.value,
         vm.catalogWarmup.accountRevision.value,
+        vm.timelineEpoch,
         vm.activeWorkspace.value,
         vm.activeProjectId.value,
         vm.activeThread.value,
@@ -90,7 +94,7 @@ internal fun CodexViewModel.captureTaskOperation(): TaskOperationIdentity? {
     val owner = captureTaskOwner() ?: return null
     val thread = activeThread.value
     return TaskOperationIdentity(owner, activeWorkspace.value, activeProjectId.value, thread,
-        taskEnvironmentKey(remoteBindings.forThread(thread)))
+        taskEnvironmentKey(remoteBindings.forThread(thread)), timelineEpoch)
 }
 
 internal fun CodexViewModel.captureTaskOwner(): TaskRequestOwner? =
