@@ -18,10 +18,8 @@ internal class WorkspaceTaskOperations(
     private val threadSwitching get() = vm.threadSwitching
     private val terminalSession get() = vm.terminalSession
     private val planApprovalBusy get() = vm.planApprovalBusy
-    private val selectedMode get() = vm.selectedMode
     private val running get() = vm.running
     private val errors get() = vm.errors
-    private val bridge get() = vm.bridge
     private fun sendPrompt(prompt: String) = vm.sendPrompt(prompt)
 
     /** Resume by the official cwd override; require the server to confirm the real path. */
@@ -109,7 +107,8 @@ internal class WorkspaceTaskOperations(
     /** User-approved plan is prepared by the server before starting execution. */
     fun approvePlan(markdown: String) {
         val threadId = activeThread.value
-        if (planApprovalBusy.value || running.value || threadId.isNullOrBlank()) {
+        val operation = vm.captureTaskOperation()
+        if (planApprovalBusy.value || running.value || threadId.isNullOrBlank() || operation == null) {
             errors.value = errors.value + ("planApproval" to "当前任务状态无法批准方案")
             return
         }
@@ -117,13 +116,15 @@ internal class WorkspaceTaskOperations(
         errors.value = errors.value - "planApproval"
         scope.launch {
             try {
-                val prepared = bridge.request("thread/prepareApprovedPlan",
+                val prepared = operation.request(vm, "thread/prepareApprovedPlan",
                     PlanExecutionContract.prepare(threadId, markdown))
-                check(activeThread.value == threadId && !running.value) {
+                operation.requireCurrent(vm)
+                check(!running.value) {
                     "等待方案确认期间会话状态已变化，请重新核对后批准"
                 }
                 val prompt = PlanExecutionContract.prompt(prepared)
                 vm.chooseComposerMode("default")
+                operation.requireCurrent(vm)
                 sendPrompt(prompt)
             } catch (failure: Exception) {
                 errors.value = errors.value + ("planApproval" to
